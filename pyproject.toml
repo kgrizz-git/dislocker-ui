@@ -21,7 +21,7 @@ dependencies = []
 # Pinned so Dependabot version updates (and the lock-free graph) track exact dev tooling.
 dev = [
     "pre-commit==4.7.0",
-    "ruff==0.17.3",
+    "ruff==0.17.6",
     "pytest==9.2.0",
     "pytest-cov==7.1.0",
     "pip-audit==2.10.1",
