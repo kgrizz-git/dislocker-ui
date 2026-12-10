@@ -14,6 +14,10 @@ Developer / harness-only notes live in [`CHANGELOG.dev.md`](CHANGELOG.dev.md).
 - A mount no longer fails with "exited before creating dislocker-file"
   when dislocker-fuse forks into the background before macFUSE finishes
   the mount. Those false failures left decrypted FUSE mounts behind.
+- FAT and ExFAT volumes mount again on macOS versions that serve those
+  filesystems only through FSKit. When `mount_msdos` or `mount_exfat`
+  reports the filesystem is not available, the app mounts through
+  `diskutil` instead.
 - The recovery password field now accepts the key with dashes, spaces, or
   no separators, and ignores a pasted newline. The app checks each of the
   eight groups before starting dislocker, so a typo is reported with its

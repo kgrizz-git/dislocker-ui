@@ -30,6 +30,7 @@ LogFn = Callable[[str], None]
 
 _MOUNT_MSDOS = "/sbin/mount_msdos"
 _MOUNT_EXFAT = "/sbin/mount_exfat"
+_DISKUTIL = "/usr/sbin/diskutil"
 _MAX_POSIX_ID = 0x7FFFFFFF
 # Absolute path with safe path characters only (no shell metacharacters).
 _SAFE_ABS_PATH_RE = re.compile(r"^(/[A-Za-z0-9._-]+)+$")
@@ -63,7 +64,7 @@ def mount_fat(
     Disk, mountpoint, and uid/gid are validated/sanitized before building argv
     so only allow-listed values reach ``subprocess`` (Sonar pythonsecurity:S8705).
     """
-    from dislocker_ui.runner import _run
+    from dislocker_ui.runner import RunnerError, _run
 
     helper = _helper_for_kind(kind)
     safe_disk = _require_physical_disk(raw_disk)
@@ -83,8 +84,24 @@ def mount_fat(
     if req.readonly:
         cmd.extend(["-o", "rdonly"])
     cmd.extend([safe_disk, str(safe_mount)])
-    _run(cmd, log)
+    try:
+        _run(cmd, log)
+    except RunnerError as exc:
+        if "filesystem is not available" not in str(exc):
+            raise
+        # Newer macOS serves FAT/ExFAT through FSKit only; the legacy kext
+        # that mount_msdos/mount_exfat load is gone. diskutil routes to FSKit.
+        log(f"{helper} unavailable on this macOS; mounting through diskutil (FSKit)…")
+        _run(_diskutil_mount_cmd(req.readonly, safe_disk, safe_mount), log)
     return False
+
+
+def _diskutil_mount_cmd(readonly: bool, safe_disk: str, safe_mount: Path) -> list[str]:
+    """Return the diskutil argv that mounts *safe_disk* at *safe_mount*."""
+    cmd = [_DISKUTIL, "mount"]
+    if readonly:
+        cmd.append("readOnly")
+    return [*cmd, "-mountPoint", str(safe_mount), safe_disk]
 
 
 def _helper_for_kind(kind: str) -> str:

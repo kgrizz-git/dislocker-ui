@@ -266,3 +266,63 @@ def test_mount_fat_rejects_unsafe_mountpoint() -> None:
             uid=501,
             gid=20,
         )
+
+
+def _fat_req(readonly: bool) -> MountRequest:
+    return MountRequest(
+        volume="/dev/disk2s1",
+        method=UnlockMethod.USER_PASSWORD,
+        secret="secret",
+        readonly=readonly,
+        volume_label="CMR",
+    )
+
+
+def test_mount_fat_falls_back_to_diskutil_when_kext_missing(tmp_path: Path) -> None:
+    """FSKit-only macOS: mount_msdos cannot load its kext, so diskutil mounts."""
+    from dislocker_ui.runner import RunnerError
+
+    mountpoint = tmp_path / "mnt"
+    errors = [RunnerError("mount_msdos: msdos filesystem is not available"), None]
+
+    def run(cmd: list[str], _log: object) -> None:
+        err = errors.pop(0)
+        if err:
+            raise err
+
+    with patch("dislocker_ui.runner._run", side_effect=run) as mock:
+        mount_fat(_fat_req(True), "/dev/disk7", mountpoint, lambda _m: None, kind="msdos")
+    assert mock.call_args.args[0] == [
+        "/usr/sbin/diskutil",
+        "mount",
+        "readOnly",
+        "-mountPoint",
+        str(mountpoint),
+        "/dev/disk7",
+    ]
+
+
+def test_mount_fat_diskutil_fallback_rw_omits_readonly(tmp_path: Path) -> None:
+    from dislocker_ui.runner import RunnerError
+
+    calls: list[list[str]] = []
+
+    def run(cmd: list[str], _log: object) -> None:
+        calls.append(cmd)
+        if len(calls) == 1:
+            raise RunnerError("mount_exfat: exfat filesystem is not available")
+
+    with patch("dislocker_ui.runner._run", side_effect=run):
+        mount_fat(_fat_req(False), "/dev/disk7", tmp_path / "m", lambda _m: None, kind="exfat")
+    assert "readOnly" not in calls[1]
+
+
+def test_mount_fat_other_errors_are_not_retried(tmp_path: Path) -> None:
+    from dislocker_ui.runner import RunnerError
+
+    with (
+        patch("dislocker_ui.runner._run", side_effect=RunnerError("Device busy")) as run,
+        pytest.raises(RunnerError, match="busy"),
+    ):
+        mount_fat(_fat_req(True), "/dev/disk7", tmp_path / "m", lambda _m: None, kind="msdos")
+    assert run.call_count == 1
