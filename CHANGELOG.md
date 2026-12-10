@@ -25,6 +25,11 @@ Developer / harness-only notes live in [`CHANGELOG.dev.md`](CHANGELOG.dev.md).
   "exited before creating dislocker-file".
 - dislocker now runs at ERROR verbosity, so a rejected key or other error
   shows in the log instead of an empty failure.
+- Unmounting a volume no longer jumps straight to a forced unmount when it
+  is briefly busy after a write. It flushes with `sync`, runs `umount`, then
+  a plain `diskutil unmount` that waits for Spotlight and Finder, and only
+  forces as a last resort, warning that recently written files should be
+  verified once the volume is remounted.
 
 ## [0.7.1] - 2026-11-14
 
