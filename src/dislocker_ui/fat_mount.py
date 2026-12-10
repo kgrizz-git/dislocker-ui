@@ -19,6 +19,7 @@ Requirements:
 from __future__ import annotations
 
 import re
+import stat
 from collections.abc import Callable
 from pathlib import Path
 from typing import Protocol
@@ -93,7 +94,26 @@ def mount_fat(
         # that mount_msdos/mount_exfat load is gone. diskutil routes to FSKit.
         log(f"{helper} unavailable on this macOS; mounting through diskutil (FSKit)…")
         _run(_diskutil_mount_cmd(req.readonly, safe_disk, safe_mount, safe_uid, safe_gid), log)
+        _warn_on_shared_access(safe_mount, log)
     return False
+
+
+def _warn_on_shared_access(mountpoint: Path, log: LogFn) -> None:
+    """Warn when the mounted root is readable or writable beyond its owner.
+
+    ``-mountOptions`` normally yields mode 0700. If a future FSKit ignores it,
+    other local users could read the decrypted files, so say so instead of
+    relying on macOS defaults silently.
+    """
+    try:
+        mode = stat.S_IMODE(mountpoint.stat().st_mode)
+    except OSError:
+        return
+    if mode & 0o077:
+        log(
+            f"Warning: {mountpoint} is accessible beyond its owner (mode {mode:03o}); "
+            "other local users may be able to read the decrypted files."
+        )
 
 
 def _diskutil_mount_cmd(

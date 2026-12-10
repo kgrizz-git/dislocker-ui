@@ -359,3 +359,34 @@ def test_mount_fat_other_errors_are_not_retried(tmp_path: Path) -> None:
     ):
         mount_fat(req, "/dev/disk7", mountpoint, lambda _m: None, kind="msdos")
     assert run.call_count == 1
+
+
+@pytest.mark.parametrize(("mode", "warns"), [(0o700, False), (0o755, True)])
+def test_mount_fat_diskutil_fallback_reports_shared_access(
+    tmp_path: Path, mode: int, warns: bool
+) -> None:
+    """A fallback mount that is not owner-only is reported, not ignored."""
+    from dislocker_ui.runner import RunnerError
+
+    mountpoint = tmp_path / "m"
+    mountpoint.mkdir()
+    mountpoint.chmod(mode)
+    logs: list[str] = []
+    errors = [RunnerError("mount_msdos: msdos filesystem is not available"), None]
+
+    def run(_cmd: list[str], _log: object) -> None:
+        err = errors.pop(0)
+        if err:
+            raise err
+
+    with patch("dislocker_ui.runner._run", side_effect=run):
+        mount_fat(
+            _fat_req(True),
+            "/dev/disk7",
+            mountpoint,
+            logs.append,
+            kind="msdos",
+            uid=501,
+            gid=20,
+        )
+    assert any("accessible beyond its owner" in line for line in logs) == warns
