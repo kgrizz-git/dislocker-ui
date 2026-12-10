@@ -32,7 +32,7 @@ import subprocess
 import tempfile
 import time
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from enum import Enum
 from pathlib import Path
 
@@ -48,6 +48,7 @@ from dislocker_ui.mount_policy import (
 )
 from dislocker_ui.ntfs_mount import assert_mount_owner as _assert_mount_owner
 from dislocker_ui.ntfs_mount import mount_ntfs as _mount_ntfs
+from dislocker_ui.recovery_key import RecoveryKeyError, normalize_recovery_password
 from dislocker_ui.session import (
     MountSession,
     active_session_path_for_user,
@@ -172,7 +173,7 @@ def _mount_in_process(
     fuse_log_handle: object | None = None,
 ) -> MountSession:
     """In-process mount pipeline (root / already elevated / non-Darwin)."""
-    req = _canonicalize_bek_secret(req)
+    req = _canonicalize_bek_secret(_normalize_recovery_secret(req))
     volume = _validate_mount_request(req, deps, log, session_path=session_path)
     fuse_mount = _prepare_fuse_mount(req, elevated=elevated, session_path=session_path, uid=uid)
     ntfs_mount = _allocate_volume_path(req.volume_label)
@@ -357,6 +358,16 @@ def _canonicalize_bek_secret(req: MountRequest) -> MountRequest:
     )
 
 
+def _normalize_recovery_secret(req: MountRequest) -> MountRequest:
+    """Accept a recovery password with or without dashes; reject typos early."""
+    if req.method != UnlockMethod.RECOVERY_PASSWORD:
+        return req
+    try:
+        return replace(req, secret=normalize_recovery_password(req.secret))
+    except RecoveryKeyError as exc:
+        raise RunnerError(str(exc)) from exc
+
+
 def _validate_mount_request(
     req: MountRequest,
     deps: DepsStatus,
@@ -442,7 +453,8 @@ def _build_dislocker_cmd(
 ) -> list[str]:
     """Assemble the dislocker-fuse argv (includes secret; do not log raw)."""
     assert deps.dislocker_fuse
-    cmd = [deps.dislocker_fuse, "-V", req.volume]
+    # -v = ERROR level, so key errors are reported. INFO+ prints key material.
+    cmd = [deps.dislocker_fuse, "-v", "-V", req.volume]
     if req.readonly:
         cmd.append("-r")
 

@@ -1,0 +1,39 @@
+"""Normalize and check a BitLocker recovery password before dislocker sees it."""
+
+from __future__ import annotations
+
+import re
+
+_GROUPS = 8
+_GROUP_LEN = 6
+_SEPARATORS = re.compile(r"[\s\-]+")
+
+
+class RecoveryKeyError(ValueError):
+    """The recovery password is malformed. The message never contains the key."""
+
+
+def normalize_recovery_password(raw: str) -> str:
+    """
+    Return *raw* as ``XXXXXX-XXXXXX-…`` (8 groups of 6 digits).
+
+    Spaces, dashes and pasted newlines are accepted anywhere. Each group must
+    be a multiple of 11 below 720896, the check BitLocker itself applies, so
+    a typo is reported with its group number instead of a bare dislocker
+    failure.
+    """
+    digits = _SEPARATORS.sub("", raw)
+    if not digits.isdigit() or not digits.isascii():
+        raise RecoveryKeyError("Recovery password may contain only digits, dashes and spaces.")
+    if len(digits) != _GROUPS * _GROUP_LEN:
+        raise RecoveryKeyError(
+            f"Recovery password needs 48 digits (8 groups of 6); got {len(digits)}."
+        )
+    groups = [digits[i : i + _GROUP_LEN] for i in range(0, len(digits), _GROUP_LEN)]
+    for number, group in enumerate(groups, start=1):
+        value = int(group)
+        if value % 11 != 0 or value // 11 > 0xFFFF:
+            raise RecoveryKeyError(
+                f"Recovery password group {number} is not valid. Check it for a typo."
+            )
+    return "-".join(groups)

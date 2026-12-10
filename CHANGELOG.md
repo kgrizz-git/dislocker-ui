@@ -7,6 +7,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 Developer / harness-only notes live in [`CHANGELOG.dev.md`](CHANGELOG.dev.md).
 
+## [0.7.2] - 2026-12-10
+
+### Fixed
+
+- The recovery password field now accepts the key with dashes, spaces, or
+  no separators, and ignores a pasted newline. The app checks each of the
+  eight groups before starting dislocker, so a typo is reported with its
+  group number instead of a bare "exited before creating dislocker-file".
+- dislocker now runs at ERROR verbosity, so a rejected key or other error
+  shows in the log instead of an empty failure.
+
 ## [0.7.1] - 2026-11-14
 
 ### Security
