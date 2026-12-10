@@ -499,7 +499,9 @@ def _wait_for_file(
         if path.exists():
             log(f"Found {path}")
             return
-        if proc.poll() is not None:
+        # Exit 0 means dislocker-fuse daemonized; macFUSE may still be
+        # finishing the mount, so keep waiting for the file.
+        if proc.poll() not in (None, 0):
             detail = ""
             if proc.stdout is not None:
                 detail = proc.stdout.read() or ""

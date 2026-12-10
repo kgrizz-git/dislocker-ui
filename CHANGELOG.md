@@ -11,6 +11,9 @@ Developer / harness-only notes live in [`CHANGELOG.dev.md`](CHANGELOG.dev.md).
 
 ### Fixed
 
+- A mount no longer fails with "exited before creating dislocker-file"
+  when dislocker-fuse forks into the background before macFUSE finishes
+  the mount. Those false failures left decrypted FUSE mounts behind.
 - The recovery password field now accepts the key with dashes, spaces, or
   no separators, and ignores a pasted newline. The app checks each of the
   eight groups before starting dislocker, so a typo is reported with its

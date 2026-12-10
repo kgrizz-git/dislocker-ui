@@ -329,3 +329,27 @@ def test_bek_canonicalize_tilde_expands(tmp_path: Path, monkeypatch: pytest.Monk
     out = _canonicalize_bek_secret(req)
     assert out.secret == str(bek.resolve())
     assert "~" not in out.secret
+
+
+def test_daemonized_fuse_exit_keeps_waiting_for_the_file(tmp_path: Path) -> None:
+    """dislocker-fuse exits 0 when it forks; the file may appear just after."""
+    target = tmp_path / "dislocker-file"
+    proc = MagicMock()
+    calls = {"n": 0}
+
+    def poll() -> int:
+        calls["n"] += 1
+        if calls["n"] == 2:
+            target.touch()
+        return 0
+
+    proc.poll.side_effect = poll
+    _wait_for_file(target, proc, lambda _m: None, timeout_s=5)
+    assert target.exists()
+
+
+def test_daemonized_fuse_without_file_times_out(tmp_path: Path) -> None:
+    proc = MagicMock()
+    proc.poll.return_value = 0
+    with pytest.raises(RunnerError, match="Timed out"):
+        _wait_for_file(tmp_path / "dislocker-file", proc, lambda _m: None, timeout_s=0.3)
