@@ -353,6 +353,9 @@ def test_unmount_run_timeout_retains_session(tmp_path: Path) -> None:
                 return mount_result
             if cmd[1:3] == ["info", "-plist"]:
                 return info_result
+            if cmd == ["/bin/sync"]:
+                # The flush succeeds; the hang must come from the umount chain.
+                return MagicMock(returncode=0, stdout="", stderr="")
             raise subprocess.TimeoutExpired(cmd, 120)
 
         run = MagicMock(side_effect=_fake)
@@ -362,6 +365,10 @@ def test_unmount_run_timeout_retains_session(tmp_path: Path) -> None:
         ):
             _unmount_session_file(stored, [])
     assert stored.exists()
+    attempted = [c.args[0] for c in run.call_args_list]
+    assert [_UMOUNT, session.ntfs_mount] in attempted
+    assert any(cmd[1:3] == ["unmount", "force"] for cmd in attempted)
+    assert not any("detach" in cmd for cmd in attempted)
 
 
 def test_unmount_allows_own_partition_and_fuse_devices(tmp_path: Path) -> None:

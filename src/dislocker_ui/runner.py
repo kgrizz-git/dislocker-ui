@@ -24,13 +24,14 @@ Requirements:
 
 from __future__ import annotations
 
+import io
 import os
 import re
-import select
 import shutil
 import stat
 import subprocess
 import tempfile
+import threading
 import time
 from collections.abc import Callable
 from dataclasses import dataclass, replace
@@ -499,6 +500,12 @@ def _wait_for_file(
     diagnostic_log_path: Path | None = None,
 ) -> None:
     """Wait until dislocker-file exists or the fuse process exits."""
+    # Drain stdout for the child's whole life: with ERROR verbosity a failing
+    # or damaged volume can fill the pipe buffer, which would block the child
+    # before it ever creates dislocker-file.
+    drain = _PipeDrain(proc.stdout) if isinstance(proc.stdout, io.TextIOBase) else None
+    if drain is not None:
+        drain.start()
     deadline = time.time() + timeout_s
     while time.time() < deadline:
         if path.exists():
@@ -507,46 +514,53 @@ def _wait_for_file(
         # Exit 0 means dislocker-fuse daemonized; macFUSE may still be
         # finishing the mount, so keep waiting for the file.
         if proc.poll() not in (None, 0):
-            detail = ""
-            if proc.stdout is not None:
-                detail = proc.stdout.read() or ""
-            elif diagnostic_log_path is not None:
-                detail = f"See privileged diagnostic log: {diagnostic_log_path}"
             raise RunnerError(
-                "dislocker-fuse exited before creating dislocker-file.\n" + detail.strip()
+                "dislocker-fuse exited before creating dislocker-file.\n"
+                + _failure_detail(drain, diagnostic_log_path)
             )
         time.sleep(0.25)
-    detail = _buffered_output(proc)
-    if not detail and diagnostic_log_path is not None:
-        detail = f"See privileged diagnostic log: {diagnostic_log_path}"
+    detail = _failure_detail(drain, diagnostic_log_path)
     raise RunnerError(f"Timed out waiting for {path}" + (f"\n{detail}" if detail else ""))
 
 
-def _buffered_output(proc: subprocess.Popen[str]) -> str:
-    """Return dislocker's output so far without waiting for EOF.
+def _failure_detail(drain: _PipeDrain | None, diagnostic_log_path: Path | None) -> str:
+    """Return the child's drained output, or where to find the root log."""
+    detail = drain.tail() if drain is not None else ""
+    if detail:
+        return detail
+    if diagnostic_log_path is not None:
+        return f"See privileged diagnostic log: {diagnostic_log_path}"
+    return ""
 
-    A daemonized dislocker-fuse keeps the pipe open, so a plain ``read()``
-    would block after the mount timed out. Read only what is already there.
+
+class _PipeDrain(threading.Thread):
+    """Read a child's stdout continuously so the child never blocks on it.
+
+    Runs until the pipe closes (unmount, exit, or termination) and keeps only
+    the tail for diagnostics, so output cannot grow without bound.
     """
-    stream = proc.stdout
-    if stream is None:
-        return ""
-    try:
-        fd = stream.fileno()
-    except (OSError, ValueError):
-        return ""
-    if not isinstance(fd, int):
-        return ""
-    chunks: list[bytes] = []
-    try:
-        while select.select([fd], [], [], 0)[0]:
-            chunk = os.read(fd, 65536)
-            if not chunk:
-                break
-            chunks.append(chunk)
-    except (OSError, TypeError, ValueError):
-        pass
-    return b"".join(chunks).decode("utf-8", "replace").strip()
+
+    _TAIL_CHARS = 8 * 1024
+
+    def __init__(self, stream: io.TextIOBase) -> None:
+        super().__init__(daemon=True, name="dislocker-output")
+        self._stream = stream
+        self._lock = threading.Lock()
+        self._tail = ""
+
+    def run(self) -> None:
+        try:
+            while line := self._stream.readline(4096):
+                with self._lock:
+                    self._tail = (self._tail + line)[-self._TAIL_CHARS :]
+        except (OSError, ValueError):
+            return
+
+    def tail(self) -> str:
+        """Return the retained tail, waiting briefly for the reader to finish."""
+        self.join(timeout=0.2)
+        with self._lock:
+            return self._tail.strip()
 
 
 def _hdiutil_attach(deps: DepsStatus, image: Path, log: LogFn) -> str:

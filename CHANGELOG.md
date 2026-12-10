@@ -13,9 +13,10 @@ Developer / harness-only notes live in [`CHANGELOG.dev.md`](CHANGELOG.dev.md).
 
 - A mount no longer fails with "exited before creating dislocker-file"
   when dislocker-fuse forks into the background before macFUSE finishes
-  the mount. Those false failures left decrypted FUSE mounts behind. When
-  the forked process then fails, its own error is reported instead of a
-  bare timeout.
+  the mount. Those false failures left decrypted FUSE mounts behind. The
+  forked process's output is drained as it is produced, so a chatty or
+  failing daemon cannot block on a full pipe, and its own error is reported
+  instead of a bare timeout.
 - FAT and ExFAT volumes mount again on macOS versions that serve those
   filesystems only through FSKit. When `mount_msdos` or `mount_exfat`
   reports the filesystem is not available, the app mounts through

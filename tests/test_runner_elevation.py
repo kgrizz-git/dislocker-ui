@@ -13,6 +13,8 @@ from __future__ import annotations
 
 import contextlib
 import os
+import subprocess
+import sys
 import tempfile
 from collections.abc import Iterator
 from pathlib import Path
@@ -32,6 +34,7 @@ from dislocker_ui.runner import (
     _canonicalize_bek_secret,
     _diagnostic_log_path,
     _fuse_popen_kwargs,
+    _PipeDrain,
     _prepare_fuse_mount,
     _wait_for_file,
     mount_volume,
@@ -424,3 +427,44 @@ def test_daemonized_fuse_failure_reports_buffered_error(tmp_path: Path) -> None:
     finally:
         os.close(write_fd)
         proc.stdout.close()
+
+
+def test_wait_for_file_drains_a_chatty_child(tmp_path: Path) -> None:
+    """A child writing more than the pipe buffer still reaches the mount."""
+    target = tmp_path / "dislocker-file"
+    script = (
+        "import pathlib, sys\n"
+        "sys.stdout.write('x' * 300000)\n"
+        "sys.stdout.flush()\n"
+        f"pathlib.Path({str(target)!r}).touch()\n"
+    )
+    child = subprocess.Popen(
+        [sys.executable, "-c", script],
+        stdout=subprocess.PIPE,
+        stderr=subprocess.STDOUT,
+        text=True,
+    )
+    try:
+        _wait_for_file(target, child, lambda _m: None, timeout_s=10)
+    finally:
+        child.kill()
+        child.wait()
+    assert target.exists()
+
+
+def test_pipe_drain_keeps_only_the_tail() -> None:
+    """Drained output is bounded, so a chatty child cannot grow it."""
+    read_fd, write_fd = os.pipe()
+    stream = os.fdopen(read_fd, "r")
+    writer = os.fdopen(write_fd, "w")
+    drain = _PipeDrain(stream)
+    drain.start()
+    for index in range(2000):
+        writer.write(f"line {index:04d}\n")
+    writer.close()
+    try:
+        tail = drain.tail()
+    finally:
+        stream.close()
+    assert len(tail) <= _PipeDrain._TAIL_CHARS
+    assert tail.endswith("line 1999")
