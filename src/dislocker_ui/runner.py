@@ -52,6 +52,7 @@ from dislocker_ui.mount_policy import (
 from dislocker_ui.ntfs_mount import assert_mount_owner as _assert_mount_owner
 from dislocker_ui.ntfs_mount import mount_ntfs as _mount_ntfs
 from dislocker_ui.recovery_key import RecoveryKeyError, normalize_recovery_password
+from dislocker_ui.redact import redact_secrets
 from dislocker_ui.session import (
     MountSession,
     active_session_path_for_user,
@@ -502,7 +503,8 @@ def _wait_for_file(
     """Wait until dislocker-file exists or the fuse process exits."""
     # Drain stdout for the child's whole life: with ERROR verbosity a failing
     # or damaged volume can fill the pipe buffer, which would block the child
-    # before it ever creates dislocker-file.
+    # before it ever creates dislocker-file. The drain outlives this function
+    # by design; it stops when the daemon closes the pipe at unmount.
     drain = _PipeDrain(proc.stdout) if isinstance(proc.stdout, io.TextIOBase) else None
     if drain is not None:
         drain.start()
@@ -527,7 +529,9 @@ def _failure_detail(drain: _PipeDrain | None, diagnostic_log_path: Path | None) 
     """Return the child's drained output, or where to find the root log."""
     detail = drain.tail() if drain is not None else ""
     if detail:
-        return detail
+        # Defense in depth: ERROR-level output should never carry the secret,
+        # but never hand unmasked child text to the log or an exception.
+        return redact_secrets(detail)
     if diagnostic_log_path is not None:
         return f"See privileged diagnostic log: {diagnostic_log_path}"
     return ""

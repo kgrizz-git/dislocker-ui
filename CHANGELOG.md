@@ -33,7 +33,8 @@ Developer / harness-only notes live in [`CHANGELOG.dev.md`](CHANGELOG.dev.md).
   is briefly busy after a write. It flushes with `sync`, runs `umount`, then
   a plain `diskutil unmount` that waits for Spotlight and Finder, and only
   forces as a last resort, warning that recently written files should be
-  verified once the volume is remounted.
+  verified once the volume is remounted. A flush that hangs is logged and
+  skipped instead of blocking the unmount.
 
 ## [0.7.1] - 2026-11-14
 

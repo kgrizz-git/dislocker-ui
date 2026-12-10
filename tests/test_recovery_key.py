@@ -71,6 +71,11 @@ def test_runner_reports_bad_recovery_key_as_runner_error() -> None:
         _normalize_recovery_secret(req)
 
 
+def test_rejects_non_text_input() -> None:
+    with pytest.raises(RecoveryKeyError, match="text"):
+        normalize_recovery_password(123)  # type: ignore[arg-type]
+
+
 def test_runner_leaves_user_password_untouched() -> None:
     req = _req(UnlockMethod.USER_PASSWORD, " 1234 ")
     assert _normalize_recovery_secret(req) is req

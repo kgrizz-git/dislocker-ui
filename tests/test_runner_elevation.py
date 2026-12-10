@@ -408,22 +408,24 @@ def test_daemonized_fuse_without_file_times_out(tmp_path: Path) -> None:
 
 
 def test_daemonized_fuse_failure_reports_buffered_error(tmp_path: Path) -> None:
-    """A daemonized child's error is reported instead of a bare timeout."""
+    """A daemonized child's error is reported, with secrets redacted."""
     read_fd, write_fd = os.pipe()
     proc = MagicMock()
     proc.poll.return_value = 0  # the parent exited 0 after forking the daemon
     proc.stdout = os.fdopen(read_fd, "r")
     # Keep the write end open, as a live daemon would: a blocking read here
     # would hang instead of reporting the error.
-    os.write(write_fd, b"fuse: bad mount point\n")
+    os.write(write_fd, b"fuse: bad mount point --user-password=top-secret\n")
     try:
-        with pytest.raises(RunnerError, match="bad mount point"):
+        with pytest.raises(RunnerError, match="bad mount point") as info:
             _wait_for_file(
                 tmp_path / "dislocker-file",
                 proc,
                 lambda _m: None,
                 timeout_s=0.1,
             )
+        assert "top-secret" not in str(info.value)
+        assert "--user-password=***" in str(info.value)
     finally:
         os.close(write_fd)
         proc.stdout.close()

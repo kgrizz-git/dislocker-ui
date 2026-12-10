@@ -88,7 +88,7 @@ def mount_fat(
     try:
         _run(cmd, log)
     except RunnerError as exc:
-        if "filesystem is not available" not in str(exc):
+        if "filesystem is not available" not in str(exc).lower():
             raise
         # Newer macOS serves FAT/ExFAT through FSKit only; the legacy kext
         # that mount_msdos/mount_exfat load is gone. diskutil routes to FSKit.

@@ -114,3 +114,28 @@ def test_volume_unmount_syncs_before_unmounting() -> None:
     assert _unmount(run, logs) == []
     assert calls == [_SYNC, [_UMOUNT, _MOUNT]]
     assert logs.index("/bin/sync") < logs.index(f"{_UMOUNT} {_MOUNT}")
+
+
+def test_volume_unmount_continues_when_sync_hangs() -> None:
+    """A hung flush is logged, not allowed to abort the unmount."""
+    from dislocker_ui.runner import RunnerError
+
+    calls: list[list[str]] = []
+
+    def _fake_run(cmd: list[str], _log: object, check: bool = True) -> MagicMock:
+        calls.append(list(cmd))
+        if cmd == _SYNC:
+            raise RunnerError("Command timed out after 120 seconds: /bin/sync")
+        return MagicMock(returncode=0)
+
+    logs: list[str] = []
+    with (
+        patch(
+            "dislocker_ui.unmount_steps._mount_table",
+            return_value={_MOUNT: "dislocker-fuse@macfuse0"},
+        ),
+        patch("dislocker_ui.unmount_steps._run", side_effect=_fake_run),
+    ):
+        assert _unmount_ntfs(_deps(), _session(), logs.append, images={}) == []
+    assert calls == [_SYNC, [_UMOUNT, _MOUNT]]
+    assert any("sync failed" in line for line in logs)

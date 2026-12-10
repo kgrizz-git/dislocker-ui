@@ -22,6 +22,8 @@ def normalize_recovery_password(raw: str) -> str:
     a typo is reported with its group number instead of a bare dislocker
     failure.
     """
+    if not isinstance(raw, str):
+        raise RecoveryKeyError("Recovery password must be text.")
     digits = _SEPARATORS.sub("", raw)
     # Empty input falls through to the length check, which says 48 digits;
     # non-empty text that is not ASCII digits is a different mistake.

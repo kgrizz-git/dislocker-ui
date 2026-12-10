@@ -206,7 +206,11 @@ def _unmount_ntfs(
     log(f"Unmounting volume at {session.ntfs_mount}…")
     # Flush pending writes first: a volume written to just before unmounting
     # (a FAT copy, for example) often still reports "Resource busy".
-    _run(["/bin/sync"], log, check=False)
+    try:
+        _run(["/bin/sync"], log, check=False)
+    except RunnerError as exc:
+        # A hung or failing flush must not block the unmount escalation.
+        log(f"sync failed ({exc}); continuing with the unmount")
     diskutil = deps.diskutil or "/usr/sbin/diskutil"
     errors = _run_with_fallback(
         [
