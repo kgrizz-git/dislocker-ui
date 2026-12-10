@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import re
+import tempfile
 from pathlib import Path
 
 import pytest
@@ -50,7 +52,8 @@ def test_accepts_common_spellings(raw: str) -> None:
 def test_rejects_typos_without_echoing_the_key(raw: str, fragment: str) -> None:
     with pytest.raises(RecoveryKeyError, match=fragment) as info:
         normalize_recovery_password(raw)
-    assert "000011" not in str(info.value)
+    # An echoed key would surface as a run of six digits; none may appear.
+    assert not re.search(r"\d{6}", str(info.value))
 
 
 def _req(method: UnlockMethod, secret: str) -> MountRequest:
@@ -63,8 +66,9 @@ def test_runner_normalizes_recovery_secret() -> None:
 
 
 def test_runner_reports_bad_recovery_key_as_runner_error() -> None:
+    req = _req(UnlockMethod.RECOVERY_PASSWORD, "100000" * 8)
     with pytest.raises(RunnerError, match="group 1"):
-        _normalize_recovery_secret(_req(UnlockMethod.RECOVERY_PASSWORD, "100000" * 8))
+        _normalize_recovery_secret(req)
 
 
 def test_runner_leaves_user_password_untouched() -> None:
@@ -75,6 +79,10 @@ def test_runner_leaves_user_password_untouched() -> None:
 def test_dislocker_argv_reports_errors() -> None:
     deps = DepsStatus.__new__(DepsStatus)
     object.__setattr__(deps, "dislocker_fuse", "/opt/local/sbin/dislocker-fuse")
-    cmd = _build_dislocker_cmd(deps, _req(UnlockMethod.RECOVERY_PASSWORD, VALID), Path("/tmp/x"))
+    cmd = _build_dislocker_cmd(
+        deps,
+        _req(UnlockMethod.RECOVERY_PASSWORD, VALID),
+        Path(tempfile.gettempdir()) / "x",
+    )
     assert cmd[:4] == ["/opt/local/sbin/dislocker-fuse", "-v", "-V", "/dev/disk9s1"]
     assert "-vv" not in cmd

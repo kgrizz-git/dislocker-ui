@@ -92,15 +92,24 @@ def mount_fat(
         # Newer macOS serves FAT/ExFAT through FSKit only; the legacy kext
         # that mount_msdos/mount_exfat load is gone. diskutil routes to FSKit.
         log(f"{helper} unavailable on this macOS; mounting through diskutil (FSKit)…")
-        _run(_diskutil_mount_cmd(req.readonly, safe_disk, safe_mount), log)
+        _run(_diskutil_mount_cmd(req.readonly, safe_disk, safe_mount, safe_uid, safe_gid), log)
     return False
 
 
-def _diskutil_mount_cmd(readonly: bool, safe_disk: str, safe_mount: Path) -> list[str]:
-    """Return the diskutil argv that mounts *safe_disk* at *safe_mount*."""
+def _diskutil_mount_cmd(
+    readonly: bool, safe_disk: str, safe_mount: Path, uid: str, gid: str
+) -> list[str]:
+    """Return the diskutil argv that mounts *safe_disk* at *safe_mount*.
+
+    FSKit, the only FAT/ExFAT provider on current macOS, ignores the helper's
+    ``-u``/``-g``/``-m``, so ownership and owner-only permissions are passed
+    through ``-mountOptions``. Without them the volume is mounted by the
+    mounting (root) account with macOS default access.
+    """
     cmd = [_DISKUTIL, "mount"]
     if readonly:
         cmd.append("readOnly")
+    cmd.extend(["-mountOptions", f"uid={uid},gid={gid},mask=700"])
     return [*cmd, "-mountPoint", str(safe_mount), safe_disk]
 
 

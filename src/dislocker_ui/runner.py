@@ -26,6 +26,7 @@ from __future__ import annotations
 
 import os
 import re
+import select
 import shutil
 import stat
 import subprocess
@@ -35,6 +36,7 @@ from collections.abc import Callable
 from dataclasses import dataclass, replace
 from enum import Enum
 from pathlib import Path
+from typing import cast
 
 from dislocker_ui.deps import DepsStatus
 from dislocker_ui.fat_mount import mount_fat as _mount_fat
@@ -366,7 +368,7 @@ def _normalize_recovery_secret(req: MountRequest) -> MountRequest:
     if req.method != UnlockMethod.RECOVERY_PASSWORD:
         return req
     try:
-        return replace(req, secret=normalize_recovery_password(req.secret))
+        return cast(MountRequest, replace(req, secret=normalize_recovery_password(req.secret)))
     except RecoveryKeyError as exc:
         raise RunnerError(str(exc)) from exc
 
@@ -514,7 +516,37 @@ def _wait_for_file(
                 "dislocker-fuse exited before creating dislocker-file.\n" + detail.strip()
             )
         time.sleep(0.25)
-    raise RunnerError(f"Timed out waiting for {path}")
+    detail = _buffered_output(proc)
+    if not detail and diagnostic_log_path is not None:
+        detail = f"See privileged diagnostic log: {diagnostic_log_path}"
+    raise RunnerError(f"Timed out waiting for {path}" + (f"\n{detail}" if detail else ""))
+
+
+def _buffered_output(proc: subprocess.Popen[str]) -> str:
+    """Return dislocker's output so far without waiting for EOF.
+
+    A daemonized dislocker-fuse keeps the pipe open, so a plain ``read()``
+    would block after the mount timed out. Read only what is already there.
+    """
+    stream = proc.stdout
+    if stream is None:
+        return ""
+    try:
+        fd = stream.fileno()
+    except (OSError, ValueError):
+        return ""
+    if not isinstance(fd, int):
+        return ""
+    chunks: list[bytes] = []
+    try:
+        while select.select([fd], [], [], 0)[0]:
+            chunk = os.read(fd, 65536)
+            if not chunk:
+                break
+            chunks.append(chunk)
+    except (OSError, TypeError, ValueError):
+        pass
+    return b"".join(chunks).decode("utf-8", "replace").strip()
 
 
 def _hdiutil_attach(deps: DepsStatus, image: Path, log: LogFn) -> str:

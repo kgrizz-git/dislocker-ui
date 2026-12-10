@@ -12,6 +12,7 @@ Requirements:
 from __future__ import annotations
 
 import contextlib
+import os
 import tempfile
 from collections.abc import Iterator
 from pathlib import Path
@@ -37,6 +38,8 @@ from dislocker_ui.runner import (
     unmount_volume,
 )
 from dislocker_ui.session import MountSession
+
+_TMP = Path(tempfile.gettempdir())
 
 
 def _fake_elevation_transaction(session_path: Path, log_path: Path):
@@ -77,7 +80,7 @@ def test_mount_dispatches_to_elevate_when_needed() -> None:
         patch("dislocker_ui.runner.load_session", return_value=None),
         patch(
             "dislocker_ui.elevate.elevation_transaction",
-            _fake_elevation_transaction(Path("/tmp/s.json"), Path("/tmp/l.log")),
+            _fake_elevation_transaction(_TMP / "s.json", _TMP / "l.log"),
         ),
         patch("dislocker_ui.elevate.run_elevated_mount", return_value=session) as elev,
         patch("dislocker_ui.runner._mount_in_process") as inproc,
@@ -99,13 +102,14 @@ def test_mount_rejects_malformed_recovery_key_before_elevating() -> None:
         secret="1234",
         readonly=True,
     )
+    deps = _deps()
     with (
         patch("dislocker_ui.elevate.needs_elevation", return_value=True),
         patch("dislocker_ui.elevate.run_elevated_mount") as elev,
         patch("dislocker_ui.elevate.elevation_transaction") as txn,
         pytest.raises(RunnerError, match="48 digits"),
     ):
-        mount_volume(req, _deps(), _log)
+        mount_volume(req, deps, _log)
     elev.assert_not_called()
     txn.assert_not_called()
 
@@ -119,16 +123,17 @@ def test_mount_normalizes_recovery_key_before_elevating() -> None:
         readonly=True,
     )
     session = MagicMock(spec=MountSession)
+    deps = _deps()
     with (
         patch("dislocker_ui.elevate.needs_elevation", return_value=True),
         patch("dislocker_ui.runner.load_session", return_value=None),
         patch(
             "dislocker_ui.elevate.elevation_transaction",
-            _fake_elevation_transaction(Path("/tmp/s.json"), Path("/tmp/l.log")),
+            _fake_elevation_transaction(_TMP / "s.json", _TMP / "l.log"),
         ),
         patch("dislocker_ui.elevate.run_elevated_mount", return_value=session) as elev,
     ):
-        assert mount_volume(req, _deps(), _log) is session
+        assert mount_volume(req, deps, _log) is session
     assert elev.call_args.args[0].secret == _RECOVERY_KEY
 
 
@@ -142,8 +147,8 @@ def test_mount_rejects_active_session_before_elevating() -> None:
     )
     existing = MountSession(
         volume="/dev/disk2s1",
-        fuse_mount="/tmp/f",
-        dislocker_file="/tmp/f/dislocker-file",
+        fuse_mount=str(_TMP / "f"),
+        dislocker_file=str(_TMP / "f" / "dislocker-file"),
         raw_disk="/dev/disk9",
         ntfs_mount="/Volumes/X",
         readonly=True,
@@ -231,7 +236,7 @@ def test_elevated_fuse_failure_names_the_diagnostic_log() -> None:
     proc.stdout = None
     with pytest.raises(RunnerError, match=r"operation\.log"):
         _wait_for_file(
-            Path("/tmp/missing-dislocker-file"),
+            _TMP / "missing-dislocker-file",
             proc,
             lambda _m: None,
             timeout_s=1,
@@ -321,8 +326,8 @@ def test_unmount_reelevates_when_session_elevated() -> None:
     """Elevated sessions re-prompt via run_elevated_unmount."""
     session = MountSession(
         volume="/dev/disk2s1",
-        fuse_mount="/tmp/f",
-        dislocker_file="/tmp/f/dislocker-file",
+        fuse_mount=str(_TMP / "f"),
+        dislocker_file=str(_TMP / "f" / "dislocker-file"),
         raw_disk="/dev/disk9",
         ntfs_mount="/Volumes/X",
         readonly=True,
@@ -334,7 +339,7 @@ def test_unmount_reelevates_when_session_elevated() -> None:
         patch("dislocker_ui.elevate.needs_elevation", return_value=True),
         patch(
             "dislocker_ui.elevate.elevation_transaction",
-            _fake_elevation_transaction(Path("/tmp/s.json"), Path("/tmp/l.log")),
+            _fake_elevation_transaction(_TMP / "s.json", _TMP / "l.log"),
         ),
         patch("dislocker_ui.elevate.run_elevated_unmount") as elev,
     ):
@@ -397,3 +402,25 @@ def test_daemonized_fuse_without_file_times_out(tmp_path: Path) -> None:
     proc.poll.return_value = 0
     with pytest.raises(RunnerError, match="Timed out"):
         _wait_for_file(tmp_path / "dislocker-file", proc, lambda _m: None, timeout_s=0.3)
+
+
+def test_daemonized_fuse_failure_reports_buffered_error(tmp_path: Path) -> None:
+    """A daemonized child's error is reported instead of a bare timeout."""
+    read_fd, write_fd = os.pipe()
+    proc = MagicMock()
+    proc.poll.return_value = 0  # the parent exited 0 after forking the daemon
+    proc.stdout = os.fdopen(read_fd, "r")
+    # Keep the write end open, as a live daemon would: a blocking read here
+    # would hang instead of reporting the error.
+    os.write(write_fd, b"fuse: bad mount point\n")
+    try:
+        with pytest.raises(RunnerError, match="bad mount point"):
+            _wait_for_file(
+                tmp_path / "dislocker-file",
+                proc,
+                lambda _m: None,
+                timeout_s=0.1,
+            )
+    finally:
+        os.close(write_fd)
+        proc.stdout.close()

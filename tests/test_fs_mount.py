@@ -291,11 +291,23 @@ def test_mount_fat_falls_back_to_diskutil_when_kext_missing(tmp_path: Path) -> N
             raise err
 
     with patch("dislocker_ui.runner._run", side_effect=run) as mock:
-        mount_fat(_fat_req(True), "/dev/disk7", mountpoint, lambda _m: None, kind="msdos")
+        mount_fat(
+            _fat_req(True),
+            "/dev/disk7",
+            mountpoint,
+            lambda _m: None,
+            kind="msdos",
+            uid=501,
+            gid=20,
+        )
+    # FSKit ignores the helper's -u/-g/-m: ownership and owner-only mode must
+    # survive into the fallback or the volume mounts with default access.
     assert mock.call_args.args[0] == [
         "/usr/sbin/diskutil",
         "mount",
         "readOnly",
+        "-mountOptions",
+        "uid=501,gid=20,mask=700",
         "-mountPoint",
         str(mountpoint),
         "/dev/disk7",
@@ -303,9 +315,11 @@ def test_mount_fat_falls_back_to_diskutil_when_kext_missing(tmp_path: Path) -> N
 
 
 def test_mount_fat_diskutil_fallback_rw_omits_readonly(tmp_path: Path) -> None:
+    """The read/write fallback keeps ownership but does not pass readOnly."""
     from dislocker_ui.runner import RunnerError
 
     calls: list[list[str]] = []
+    mountpoint = tmp_path / "m"
 
     def run(cmd: list[str], _log: object) -> None:
         calls.append(cmd)
@@ -313,16 +327,35 @@ def test_mount_fat_diskutil_fallback_rw_omits_readonly(tmp_path: Path) -> None:
             raise RunnerError("mount_exfat: exfat filesystem is not available")
 
     with patch("dislocker_ui.runner._run", side_effect=run):
-        mount_fat(_fat_req(False), "/dev/disk7", tmp_path / "m", lambda _m: None, kind="exfat")
-    assert "readOnly" not in calls[1]
+        mount_fat(
+            _fat_req(False),
+            "/dev/disk7",
+            mountpoint,
+            lambda _m: None,
+            kind="exfat",
+            uid=501,
+            gid=20,
+        )
+    assert len(calls) == 2
+    assert calls[1] == [
+        "/usr/sbin/diskutil",
+        "mount",
+        "-mountOptions",
+        "uid=501,gid=20,mask=700",
+        "-mountPoint",
+        str(mountpoint),
+        "/dev/disk7",
+    ]
 
 
 def test_mount_fat_other_errors_are_not_retried(tmp_path: Path) -> None:
     from dislocker_ui.runner import RunnerError
 
+    req = _fat_req(True)
+    mountpoint = tmp_path / "m"
     with (
         patch("dislocker_ui.runner._run", side_effect=RunnerError("Device busy")) as run,
         pytest.raises(RunnerError, match="busy"),
     ):
-        mount_fat(_fat_req(True), "/dev/disk7", tmp_path / "m", lambda _m: None, kind="msdos")
+        mount_fat(req, "/dev/disk7", mountpoint, lambda _m: None, kind="msdos")
     assert run.call_count == 1

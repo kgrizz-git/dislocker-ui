@@ -13,6 +13,8 @@ Requirements:
 
 from __future__ import annotations
 
+import tempfile
+from pathlib import Path
 from unittest.mock import MagicMock, patch
 
 from dislocker_ui.deps import DepsStatus
@@ -20,6 +22,7 @@ from dislocker_ui.session import MountSession
 from dislocker_ui.unmount_steps import _unmount_ntfs
 
 _MOUNT = "/Volumes/DislockerUI"
+_FUSE = Path(tempfile.gettempdir()) / "dislocker-ui-sequence"
 _UMOUNT = "/bin/umount"
 _DISKUTIL = "/bin/diskutil"
 _SYNC = ["/bin/sync"]
@@ -38,8 +41,8 @@ def _deps() -> DepsStatus:
 def _session() -> MountSession:
     return MountSession(
         volume="/dev/disk2s1",
-        fuse_mount="/tmp/dislocker-ui-fuse",
-        dislocker_file="/tmp/dislocker-ui-fuse/dislocker-file",
+        fuse_mount=str(_FUSE),
+        dislocker_file=str(_FUSE / "dislocker-file"),
         raw_disk="/dev/disk9",
         ntfs_mount=_MOUNT,
         readonly=False,
@@ -95,7 +98,8 @@ def test_volume_unmount_forces_only_after_both_fail() -> None:
     assert len(calls) == 4
     assert calls[-1] == [_DISKUTIL, "unmount", "force", _MOUNT]
     warnings = [line for line in logs if "forcing the unmount" in line]
-    assert warnings and "Verify recently written files" in warnings[0]
+    assert warnings
+    assert "Verify recently written files" in warnings[0]
     # The warning is logged before the force command is attempted.
     assert logs.index(warnings[0]) < logs.index(f"{_DISKUTIL} unmount force {_MOUNT}")
     # Both earlier attempts failed, in order, before the force was reached.
