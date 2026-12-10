@@ -22,6 +22,8 @@ Developer / harness-only notes live in [`CHANGELOG.dev.md`](CHANGELOG.dev.md).
   reports the filesystem is not available, the app mounts through
   `diskutil` instead, passing the caller's uid/gid and owner-only
   permissions so the decrypted files are not exposed with default access.
+  If the volume still ends up group- or world-accessible the mount is
+  refused and cleaned up rather than left readable by other users.
 - The recovery password field now accepts the key with dashes, spaces, or
   no separators, and ignores a pasted newline. The app checks each of the
   eight groups before starting dislocker and before asking for administrator
@@ -33,8 +35,8 @@ Developer / harness-only notes live in [`CHANGELOG.dev.md`](CHANGELOG.dev.md).
   is briefly busy after a write. It flushes with `sync`, runs `umount`, then
   a plain `diskutil unmount` that waits for Spotlight and Finder, and only
   forces as a last resort, warning that recently written files should be
-  verified once the volume is remounted. A flush that hangs is logged and
-  skipped instead of blocking the unmount.
+  verified once the volume is remounted. A flush that hangs is skipped
+  after ten seconds instead of blocking the unmount.
 
 ## [0.7.1] - 2026-11-14
 

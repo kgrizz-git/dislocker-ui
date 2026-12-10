@@ -60,6 +60,22 @@ def _req(method: UnlockMethod, secret: str) -> MountRequest:
     return MountRequest(volume="/dev/disk9s1", method=method, secret=secret, readonly=True)
 
 
+def test_divisibility_rule_covers_bitlocker_check_digit() -> None:
+    """Every in-range multiple of 11 satisfies dislocker's check digit.
+
+    dislocker's valid_block() also checks (d0-d1+d2-d3+d4) % 11 == d5, which
+    is the same congruence as divisibility by 11 (10 == -1 mod 11). So the
+    normalizer's % 11 test already rejects exactly the same groups.
+    """
+    for value in range(0x10000):
+        group = f"{value * 11:06d}"
+        digits = [int(char) for char in group]
+        check_digit = (digits[0] - digits[1] + digits[2] - digits[3] + digits[4]) % 11
+        assert check_digit == digits[5], group
+    top = "720885"
+    assert normalize_recovery_password(top * 8) == "-".join([top] * 8)
+
+
 def test_runner_normalizes_recovery_secret() -> None:
     req = _normalize_recovery_secret(_req(UnlockMethod.RECOVERY_PASSWORD, VALID.replace("-", " ")))
     assert req.secret == VALID

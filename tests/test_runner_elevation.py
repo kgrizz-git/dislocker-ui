@@ -16,6 +16,7 @@ import os
 import subprocess
 import sys
 import tempfile
+import threading
 from collections.abc import Iterator
 from pathlib import Path
 from unittest.mock import MagicMock, patch
@@ -414,7 +415,15 @@ def test_daemonized_fuse_failure_reports_buffered_error(tmp_path: Path) -> None:
     proc.poll.return_value = 0  # the parent exited 0 after forking the daemon
     proc.stdout = os.fdopen(read_fd, "r")
     # Keep the write end open, as a live daemon would: a blocking read here
-    # would hang instead of reporting the error.
+    # would hang instead of reporting the error. Close it after 2s so a
+    # regression fails the test instead of stalling the suite.
+    closed = threading.Event()
+
+    def _close_later() -> None:
+        if not closed.wait(2.0):
+            os.close(write_fd)
+
+    threading.Thread(target=_close_later, daemon=True).start()
     os.write(write_fd, b"fuse: bad mount point --user-password=top-secret\n")
     try:
         with pytest.raises(RunnerError, match="bad mount point") as info:
@@ -427,7 +436,9 @@ def test_daemonized_fuse_failure_reports_buffered_error(tmp_path: Path) -> None:
         assert "top-secret" not in str(info.value)
         assert "--user-password=***" in str(info.value)
     finally:
-        os.close(write_fd)
+        closed.set()
+        with contextlib.suppress(OSError):
+            os.close(write_fd)
         proc.stdout.close()
 
 

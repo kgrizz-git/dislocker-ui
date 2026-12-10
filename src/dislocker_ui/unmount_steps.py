@@ -57,14 +57,15 @@ def _run(
     cmd: list[str],
     log: LogFn,
     check: bool = True,
+    timeout: float = 120,
 ) -> subprocess.CompletedProcess[str]:
     """Run a subprocess, log argv, optionally raise RunnerError on failure."""
     log(" ".join(cmd))
     try:
         # nosemgrep: python.lang.security.audit.dangerous-subprocess-use-audit.dangerous-subprocess-use-audit -- argv list, no shell; executables come from trusted deps
-        proc = subprocess.run(cmd, check=False, capture_output=True, text=True, timeout=120)
+        proc = subprocess.run(cmd, check=False, capture_output=True, text=True, timeout=timeout)
     except subprocess.TimeoutExpired:
-        raise RunnerError(f"Command timed out after 120 seconds: {cmd[0]}") from None
+        raise RunnerError(f"Command timed out after {int(timeout)} seconds: {cmd[0]}") from None
     if proc.stdout.strip():
         log(proc.stdout.strip())
     if proc.returncode != 0:
@@ -205,9 +206,10 @@ def _unmount_ntfs(
             ]
     log(f"Unmounting volume at {session.ntfs_mount}…")
     # Flush pending writes first: a volume written to just before unmounting
-    # (a FAT copy, for example) often still reports "Resource busy".
+    # (a FAT copy, for example) often still reports "Resource busy". A short
+    # timeout bounds a global sync on a machine with another wedged volume.
     try:
-        _run(["/bin/sync"], log, check=False)
+        _run(["/bin/sync"], log, check=False, timeout=10)
     except RunnerError as exc:
         # A hung or failing flush must not block the unmount escalation.
         log(f"sync failed ({exc}); continuing with the unmount")

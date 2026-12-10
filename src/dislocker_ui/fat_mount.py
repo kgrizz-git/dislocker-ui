@@ -94,25 +94,27 @@ def mount_fat(
         # that mount_msdos/mount_exfat load is gone. diskutil routes to FSKit.
         log(f"{helper} unavailable on this macOS; mounting through diskutil (FSKit)…")
         _run(_diskutil_mount_cmd(req.readonly, safe_disk, safe_mount, safe_uid, safe_gid), log)
-        _warn_on_shared_access(safe_mount, log)
+        _require_owner_only(safe_mount)
     return False
 
 
-def _warn_on_shared_access(mountpoint: Path, log: LogFn) -> None:
-    """Warn when the mounted root is readable or writable beyond its owner.
+def _require_owner_only(mountpoint: Path) -> None:
+    """Refuse a fallback mount that is accessible beyond its owner.
 
-    ``-mountOptions`` normally yields mode 0700. If a future FSKit ignores it,
-    other local users could read the decrypted files, so say so instead of
-    relying on macOS defaults silently.
+    ``-mountOptions`` normally yields mode 0700. If a future FSKit ignores it
+    the decrypted volume would be readable by other local users, so fail (the
+    caller's cleanup unmounts) instead of leaving it exposed.
     """
+    from dislocker_ui.runner import RunnerError
+
     try:
         mode = stat.S_IMODE(mountpoint.stat().st_mode)
-    except OSError:
-        return
+    except OSError as exc:
+        raise RunnerError(f"Could not check access on {mountpoint}: {exc}") from exc
     if mode & 0o077:
-        log(
-            f"Warning: {mountpoint} is accessible beyond its owner (mode {mode:03o}); "
-            "other local users may be able to read the decrypted files."
+        raise RunnerError(
+            f"{mountpoint} is accessible beyond its owner (mode {mode:03o}); refusing to "
+            "expose the decrypted volume. This macOS/FSKit behaviour should be reported."
         )
 
 

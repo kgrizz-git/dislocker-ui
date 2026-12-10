@@ -415,6 +415,17 @@ def test_unexpected_error_redacts_all_supported_secret_argument_forms(argument: 
     assert "***" in rendered
 
 
+def test_unexpected_error_redacts_a_password_containing_spaces() -> None:
+    """A space-containing password is masked past the first word."""
+    rendered = _format_unexpected(
+        RuntimeError("failed command: --user-password=correct horse battery")
+    )
+    assert "correct" not in rendered
+    assert "horse" not in rendered
+    assert "battery" not in rendered
+    assert "--user-password=***" in rendered
+
+
 def test_root_log_rejects_a_non_root_caller(tmp_path: Path) -> None:
     """The root-only log writer never implies support for unprivileged callers."""
     with (

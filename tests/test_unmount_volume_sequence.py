@@ -122,10 +122,12 @@ def test_volume_unmount_continues_when_sync_hangs() -> None:
 
     calls: list[list[str]] = []
 
-    def _fake_run(cmd: list[str], _log: object, check: bool = True) -> MagicMock:
+    def _fake_run(
+        cmd: list[str], _log: object, check: bool = True, timeout: float = 120
+    ) -> MagicMock:
         calls.append(list(cmd))
         if cmd == _SYNC:
-            raise RunnerError("Command timed out after 120 seconds: /bin/sync")
+            raise RunnerError("Command timed out after 10 seconds: /bin/sync")
         return MagicMock(returncode=0)
 
     logs: list[str] = []

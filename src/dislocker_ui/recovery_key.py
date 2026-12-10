@@ -36,6 +36,9 @@ def normalize_recovery_password(raw: str) -> str:
     groups = [digits[i : i + _GROUP_LEN] for i in range(0, len(digits), _GROUP_LEN)]
     for number, group in enumerate(groups, start=1):
         value = int(group)
+        # `value % 11` is exactly BitLocker's per-group check digit:
+        # (d0-d1+d2-d3+d4) % 11 == d5 is the same congruence, because
+        # 10 == -1 (mod 11). dislocker's extra checksum check is redundant.
         if value % 11 != 0 or value // 11 > 0xFFFF:
             raise RecoveryKeyError(
                 f"Recovery password group {number} is not valid. Check it for a typo."

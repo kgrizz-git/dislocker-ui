@@ -5,9 +5,11 @@ from __future__ import annotations
 import re
 
 # Matches "--user-password=VALUE", "--recovery-password VALUE" and the same
-# forms for --bekfile, keeping the option and its separator intact.
+# forms for --bekfile, keeping the option and its separator intact. The value
+# runs to the end of the line because a password may contain spaces, so there
+# is no reliable token boundary in free-form text.
 _SECRET_ARG_RE = re.compile(
-    r"(?P<option>--(?:user|recovery)-password|--bekfile)(?P<separator>=|[ \t]+)\S+"
+    r"(?P<option>--(?:user|recovery)-password|--bekfile)(?P<separator>=|[ \t]+)[^\n]*"
 )
 
 

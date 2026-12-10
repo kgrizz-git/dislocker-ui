@@ -501,10 +501,11 @@ def _wait_for_file(
     diagnostic_log_path: Path | None = None,
 ) -> None:
     """Wait until dislocker-file exists or the fuse process exits."""
-    # Drain stdout for the child's whole life: with ERROR verbosity a failing
-    # or damaged volume can fill the pipe buffer, which would block the child
-    # before it ever creates dislocker-file. The drain outlives this function
-    # by design; it stops when the daemon closes the pipe at unmount.
+    # Drain stdout for the child's whole startup: with ERROR verbosity a
+    # failing or damaged volume can fill the pipe buffer, which would block the
+    # child before it ever creates dislocker-file. libfuse's daemonize redirects
+    # stdout to /dev/null, so the drain ends there (or at exit/termination) and
+    # only startup output is ever captured.
     drain = _PipeDrain(proc.stdout) if isinstance(proc.stdout, io.TextIOBase) else None
     if drain is not None:
         drain.start()
@@ -540,8 +541,8 @@ def _failure_detail(drain: _PipeDrain | None, diagnostic_log_path: Path | None) 
 class _PipeDrain(threading.Thread):
     """Read a child's stdout continuously so the child never blocks on it.
 
-    Runs until the pipe closes (unmount, exit, or termination) and keeps only
-    the tail for diagnostics, so output cannot grow without bound.
+    Runs until the pipe closes (fuse daemonize, exit, or termination) and
+    keeps only the tail for diagnostics, so output cannot grow without bound.
     """
 
     _TAIL_CHARS = 8 * 1024
