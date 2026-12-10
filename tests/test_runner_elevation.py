@@ -88,6 +88,50 @@ def test_mount_dispatches_to_elevate_when_needed() -> None:
     inproc.assert_not_called()
 
 
+_RECOVERY_KEY = "000011-000022-000033-000044-000055-000066-000077-720885"
+
+
+def test_mount_rejects_malformed_recovery_key_before_elevating() -> None:
+    """A bad recovery password fails before any administrator prompt."""
+    req = MountRequest(
+        volume="/dev/disk2s1",
+        method=UnlockMethod.RECOVERY_PASSWORD,
+        secret="1234",
+        readonly=True,
+    )
+    with (
+        patch("dislocker_ui.elevate.needs_elevation", return_value=True),
+        patch("dislocker_ui.elevate.run_elevated_mount") as elev,
+        patch("dislocker_ui.elevate.elevation_transaction") as txn,
+        pytest.raises(RunnerError, match="48 digits"),
+    ):
+        mount_volume(req, _deps(), _log)
+    elev.assert_not_called()
+    txn.assert_not_called()
+
+
+def test_mount_normalizes_recovery_key_before_elevating() -> None:
+    """The elevated request carries the canonical dashed recovery password."""
+    req = MountRequest(
+        volume="/dev/disk2s1",
+        method=UnlockMethod.RECOVERY_PASSWORD,
+        secret=_RECOVERY_KEY.replace("-", ""),
+        readonly=True,
+    )
+    session = MagicMock(spec=MountSession)
+    with (
+        patch("dislocker_ui.elevate.needs_elevation", return_value=True),
+        patch("dislocker_ui.runner.load_session", return_value=None),
+        patch(
+            "dislocker_ui.elevate.elevation_transaction",
+            _fake_elevation_transaction(Path("/tmp/s.json"), Path("/tmp/l.log")),
+        ),
+        patch("dislocker_ui.elevate.run_elevated_mount", return_value=session) as elev,
+    ):
+        assert mount_volume(req, _deps(), _log) is session
+    assert elev.call_args.args[0].secret == _RECOVERY_KEY
+
+
 def test_mount_rejects_active_session_before_elevating() -> None:
     """An active session raises before any admin prompt is requested."""
     req = MountRequest(

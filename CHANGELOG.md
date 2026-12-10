@@ -20,8 +20,9 @@ Developer / harness-only notes live in [`CHANGELOG.dev.md`](CHANGELOG.dev.md).
   `diskutil` instead.
 - The recovery password field now accepts the key with dashes, spaces, or
   no separators, and ignores a pasted newline. The app checks each of the
-  eight groups before starting dislocker, so a typo is reported with its
-  group number instead of a bare "exited before creating dislocker-file".
+  eight groups before starting dislocker and before asking for administrator
+  rights, so a typo is reported with its group number instead of a bare
+  "exited before creating dislocker-file".
 - dislocker now runs at ERROR verbosity, so a rejected key or other error
   shows in the log instead of an empty failure.
 

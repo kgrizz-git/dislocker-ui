@@ -117,6 +117,9 @@ def mount_volume(
     """
     from dislocker_ui.elevate import elevation_transaction, needs_elevation, run_elevated_mount
 
+    # Normalize before the admin prompt; the child re-checks (idempotent).
+    req = _normalize_recovery_secret(req)
+
     if not elevated and needs_elevation():
         # Reject an already-active session here, before prompting for admin
         # credentials — the child would reject it anyway (exit 3).
@@ -453,7 +456,7 @@ def _build_dislocker_cmd(
 ) -> list[str]:
     """Assemble the dislocker-fuse argv (includes secret; do not log raw)."""
     assert deps.dislocker_fuse
-    # -v = ERROR level, so key errors are reported. INFO+ prints key material.
+    # -v = ERROR level, so key errors show; -vvvv (DEBUG) prints the password.
     cmd = [deps.dislocker_fuse, "-v", "-V", req.volume]
     if req.readonly:
         cmd.append("-r")

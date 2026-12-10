@@ -39,6 +39,8 @@ def test_accepts_common_spellings(raw: str) -> None:
     [
         (VALID[:-1], "48 digits"),
         (VALID + "1", "48 digits"),
+        ("", "48 digits"),
+        (" - \t", "48 digits"),
         (VALID.replace("000022", "000023"), "group 2"),
         (VALID.replace("720885", "720896"), "group 8"),
         (VALID.replace("0", "O", 1), "only digits"),

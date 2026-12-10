@@ -23,7 +23,9 @@ def normalize_recovery_password(raw: str) -> str:
     failure.
     """
     digits = _SEPARATORS.sub("", raw)
-    if not digits.isdigit() or not digits.isascii():
+    # Empty input falls through to the length check, which says 48 digits;
+    # non-empty text that is not ASCII digits is a different mistake.
+    if digits and (not digits.isdigit() or not digits.isascii()):
         raise RecoveryKeyError("Recovery password may contain only digits, dashes and spaces.")
     if len(digits) != _GROUPS * _GROUP_LEN:
         raise RecoveryKeyError(
