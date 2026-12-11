@@ -627,7 +627,12 @@ def _best_effort_cleanup(
 ) -> None:
     """Attempt to undo partial mount state after a failure."""
     if ntfs_mount.exists():
-        subprocess.run(["/sbin/umount", str(ntfs_mount)], check=False, capture_output=True)
+        result = subprocess.run(["/sbin/umount", str(ntfs_mount)], check=False, capture_output=True)
+        if result.returncode != 0:
+            log(
+                f"WARNING: {ntfs_mount} may still be mounted; the cleanup umount failed. "
+                "Unmount it manually (diskutil unmount) and check its contents."
+            )
     if raw_disk:
         images = _attached_disk_images(HDIUTIL)
         expected = _expected_image_path(str(fuse_mount), "dislocker-file")

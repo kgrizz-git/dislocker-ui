@@ -32,6 +32,7 @@ from dislocker_ui.runner import (
     MountRequest,
     RunnerError,
     UnlockMethod,
+    _best_effort_cleanup,
     _canonicalize_bek_secret,
     _diagnostic_log_path,
     _fuse_popen_kwargs,
@@ -441,6 +442,19 @@ def test_daemonized_fuse_failure_reports_buffered_error(tmp_path: Path) -> None:
         with contextlib.suppress(OSError):
             os.close(write_fd)
         proc.stdout.close()
+
+
+def test_cleanup_warns_when_volume_umount_fails(tmp_path: Path) -> None:
+    """A failed cleanup umount is reported, not silently left mounted."""
+    ntfs = tmp_path / "mnt"
+    ntfs.mkdir()
+    logs: list[str] = []
+    with patch(
+        "dislocker_ui.runner.subprocess.run",
+        return_value=MagicMock(returncode=1, stdout="", stderr="busy"),
+    ):
+        _best_effort_cleanup(ntfs.parent / "fuse", ntfs, None, logs.append)
+    assert any("may still be mounted" in line and "Unmount it manually" in line for line in logs)
 
 
 def test_wait_for_file_drains_a_chatty_child(tmp_path: Path) -> None:
