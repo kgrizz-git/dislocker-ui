@@ -26,6 +26,7 @@ from typing import Protocol
 
 from dislocker_ui.mount_policy import PHYSICAL_VOLUME_RE
 from dislocker_ui.ntfs_mount import resolve_mount_owner
+from dislocker_ui.unmount_steps import _is_mounted
 
 LogFn = Callable[[str], None]
 
@@ -113,14 +114,26 @@ def _require_owner_only(mountpoint: Path, log: LogFn) -> None:
         raise RunnerError(f"Could not check access on {mountpoint}: {exc}") from exc
     if not mode & 0o077:
         return
+    still_mounted = True
     try:
         _run([_DISKUTIL, "unmount", str(mountpoint)], log, check=False, timeout=10)
-        _run([_DISKUTIL, "unmount", "force", str(mountpoint)], log, check=False, timeout=10)
     except RunnerError as exc:
-        log(f"Warning: could not unmount the refused volume ({exc})")
+        log(f"Warning: plain unmount of the refused volume failed ({exc})")
+    else:
+        still_mounted = _is_mounted(str(mountpoint))
+    if still_mounted:
+        try:
+            _run([_DISKUTIL, "unmount", "force", str(mountpoint)], log, check=False, timeout=10)
+        except RunnerError as exc:
+            log(f"Warning: forced unmount of the refused volume failed ({exc})")
+        else:
+            still_mounted = _is_mounted(str(mountpoint))
+    outcome = (
+        "may still be mounted; unmount it manually" if still_mounted else "refused and unmounted"
+    )
     raise RunnerError(
-        f"{mountpoint} is accessible beyond its owner (mode {mode:03o}); refused and "
-        "unmounted. This macOS/FSKit behaviour should be reported."
+        f"{mountpoint} is accessible beyond its owner (mode {mode:03o}); {outcome}. "
+        "This macOS/FSKit behaviour should be reported."
     )
 
 
