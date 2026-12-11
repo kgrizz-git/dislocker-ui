@@ -20,10 +20,11 @@ Developer / harness-only notes live in [`CHANGELOG.dev.md`](CHANGELOG.dev.md).
 - FAT and ExFAT volumes mount again on macOS versions that serve those
   filesystems only through FSKit. When `mount_msdos` or `mount_exfat`
   reports the filesystem is not available, the app mounts through
-  `diskutil` instead, passing the caller's uid/gid and owner-only
-  permissions so the decrypted files are not exposed with default access.
-  If the volume still ends up group- or world-accessible the mount is
-  refused and cleaned up rather than left readable by other users.
+  `diskutil` instead, asking for the caller's uid/gid and owner-only
+  permissions (mode 700) through `-mountOptions`. Those are requests, not a
+  guarantee: if macOS ignores them and the mounted root is group- or
+  world-accessible, the mount is refused and cleaned up rather than left
+  readable by other users.
 - The recovery password field now accepts the key with dashes, spaces, or
   no separators, and ignores a pasted newline. The app checks each of the
   eight groups before starting dislocker and before asking for administrator

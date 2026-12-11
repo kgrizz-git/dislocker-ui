@@ -265,6 +265,9 @@ def _fuse_popen_kwargs(elevated: bool, fuse_log_handle: object | None) -> dict[s
         "stdout": subprocess.PIPE,
         "stderr": subprocess.STDOUT,
         "text": True,
+        # A damaged child can emit invalid UTF-8; keep draining with
+        # replacement characters instead of killing the reader thread.
+        "errors": "replace",
     }
 
 

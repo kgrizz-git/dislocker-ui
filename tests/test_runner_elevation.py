@@ -322,6 +322,7 @@ def test_fuse_popen_output_and_diagnostic_paths_follow_elevation_mode() -> None:
     assert elevated["start_new_session"] is True
     assert standard["stdout"] is not handle
     assert standard["text"] is True
+    assert standard["errors"] == "replace"
     assert _diagnostic_log_path(True, session_path) == session_path.parent / "operation.log"
     assert _diagnostic_log_path(False, session_path) is None
 
@@ -456,6 +457,27 @@ def test_wait_for_file_drains_a_chatty_child(tmp_path: Path) -> None:
         stdout=subprocess.PIPE,
         stderr=subprocess.STDOUT,
         text=True,
+    )
+    try:
+        _wait_for_file(target, child, lambda _m: None, timeout_s=10)
+    finally:
+        child.kill()
+        child.wait()
+    assert target.exists()
+
+
+def test_wait_for_file_tolerates_invalid_child_output(tmp_path: Path) -> None:
+    """Invalid UTF-8 from the child does not kill the drain or the mount."""
+    target = tmp_path / "dislocker-file"
+    script = (
+        "import pathlib, sys\n"
+        "sys.stdout.buffer.write(b'\\xff\\xfe bad bytes\\n')\n"
+        "sys.stdout.buffer.flush()\n"
+        f"pathlib.Path({str(target)!r}).touch()\n"
+    )
+    child = subprocess.Popen(
+        [sys.executable, "-c", script],
+        **_fuse_popen_kwargs(False, None),
     )
     try:
         _wait_for_file(target, child, lambda _m: None, timeout_s=10)
