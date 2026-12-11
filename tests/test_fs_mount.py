@@ -399,12 +399,12 @@ def test_mount_fat_diskutil_fallback_rejects_shared_access(tmp_path: Path) -> No
     mountpoint = tmp_path / "m"
     mountpoint.mkdir()
     mountpoint.chmod(0o755)
-    errors = [RunnerError("mount_msdos: msdos filesystem is not available"), None]
+    calls: list[list[str]] = []
 
-    def run(_cmd: list[str], _log: object) -> None:
-        err = errors.pop(0)
-        if err:
-            raise err
+    def run(cmd: list[str], _log: object, **_kwargs: object) -> None:
+        calls.append(list(cmd))
+        if cmd[0] == "/sbin/mount_msdos":
+            raise RunnerError("mount_msdos: msdos filesystem is not available")
 
     with (
         patch("dislocker_ui.runner._run", side_effect=run),
@@ -419,3 +419,8 @@ def test_mount_fat_diskutil_fallback_rejects_shared_access(tmp_path: Path) -> No
             uid=501,
             gid=20,
         )
+    # The refused volume is put back before the mount is reported as failed.
+    assert calls[-2:] == [
+        ["/usr/sbin/diskutil", "unmount", str(mountpoint)],
+        ["/usr/sbin/diskutil", "unmount", "force", str(mountpoint)],
+    ]

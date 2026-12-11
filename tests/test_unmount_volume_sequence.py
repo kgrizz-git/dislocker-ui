@@ -120,12 +120,10 @@ def test_volume_unmount_continues_when_sync_hangs() -> None:
     """A hung flush is logged, not allowed to abort the unmount."""
     from dislocker_ui.runner import RunnerError
 
-    calls: list[list[str]] = []
+    calls: list[tuple[list[str], dict[str, object]]] = []
 
-    def _fake_run(
-        cmd: list[str], _log: object, check: bool = True, timeout: float = 120
-    ) -> MagicMock:
-        calls.append(list(cmd))
+    def _fake_run(cmd: list[str], _log: object, **kwargs: object) -> MagicMock:
+        calls.append((list(cmd), dict(kwargs)))
         if cmd == _SYNC:
             raise RunnerError("Command timed out after 10 seconds: /bin/sync")
         return MagicMock(returncode=0)
@@ -139,5 +137,8 @@ def test_volume_unmount_continues_when_sync_hangs() -> None:
         patch("dislocker_ui.unmount_steps._run", side_effect=_fake_run),
     ):
         assert _unmount_ntfs(_deps(), _session(), logs.append, images={}) == []
-    assert calls == [_SYNC, [_UMOUNT, _MOUNT]]
+    assert [cmd for cmd, _kwargs in calls] == [_SYNC, [_UMOUNT, _MOUNT]]
+    # The flush is best-effort and bounded; the umount keeps the default timeout.
+    assert calls[0][1] == {"check": False, "timeout": 10}
+    assert calls[1][1] == {"check": True}
     assert any("sync failed" in line for line in logs)

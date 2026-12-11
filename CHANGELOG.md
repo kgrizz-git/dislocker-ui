@@ -23,8 +23,9 @@ Developer / harness-only notes live in [`CHANGELOG.dev.md`](CHANGELOG.dev.md).
   `diskutil` instead, asking for the caller's uid/gid and owner-only
   permissions (mode 700) through `-mountOptions`. Those are requests, not a
   guarantee: if macOS ignores them and the mounted root is group- or
-  world-accessible, the mount is refused and cleaned up rather than left
-  readable by other users.
+  world-accessible, the mount is refused and unmounted. If that unmount
+  fails too, the app warns and leaves the image attached instead of
+  detaching it under a live mount.
 - The recovery password field now accepts the key with dashes, spaces, or
   no separators, and ignores a pasted newline. The app checks each of the
   eight groups before starting dislocker and before asking for administrator

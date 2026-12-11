@@ -71,6 +71,7 @@ from dislocker_ui.unmount_steps import (
     _clear_stale_session,
     _detach_raw_disk,
     _expected_image_path,
+    _is_mounted,
     _normalized_hdiutil_image_path,
     _remove_empty_ntfs_dir,
     _remove_fuse_dir,
@@ -626,13 +627,22 @@ def _best_effort_cleanup(
     session_path: Path | None = None,
 ) -> None:
     """Attempt to undo partial mount state after a failure."""
+    mounted = ntfs_mount.exists() and _is_mounted(str(ntfs_mount))
     if ntfs_mount.exists():
         result = subprocess.run(["/sbin/umount", str(ntfs_mount)], check=False, capture_output=True)
         if result.returncode != 0:
-            log(
-                f"WARNING: {ntfs_mount} may still be mounted; the cleanup umount failed. "
-                "Unmount it manually (diskutil unmount) and check its contents."
-            )
+            mounted = _is_mounted(str(ntfs_mount))
+            if mounted:
+                log(
+                    f"WARNING: {ntfs_mount} may still be mounted; the cleanup umount failed. "
+                    "Unmount it manually (diskutil unmount) and check its contents."
+                )
+        else:
+            mounted = False
+    if mounted:
+        # Never detach the image or the FUSE layer under a live volume.
+        log(f"Cleanup left {ntfs_mount} and its backing image in place; unmount it manually")
+        return
     if raw_disk:
         images = _attached_disk_images(HDIUTIL)
         expected = _expected_image_path(str(fuse_mount), "dislocker-file")

@@ -445,16 +445,18 @@ def test_daemonized_fuse_failure_reports_buffered_error(tmp_path: Path) -> None:
 
 
 def test_cleanup_warns_when_volume_umount_fails(tmp_path: Path) -> None:
-    """A failed cleanup umount is reported, not silently left mounted."""
+    """A failed cleanup umount is reported and nothing is detached under it."""
     ntfs = tmp_path / "mnt"
     ntfs.mkdir()
     logs: list[str] = []
     with patch(
         "dislocker_ui.runner.subprocess.run",
         return_value=MagicMock(returncode=1, stdout="", stderr="busy"),
-    ):
-        _best_effort_cleanup(ntfs.parent / "fuse", ntfs, None, logs.append)
+    ) as run:
+        _best_effort_cleanup(ntfs.parent / "fuse", ntfs, "/dev/disk9", logs.append)
     assert any("may still be mounted" in line and "Unmount it manually" in line for line in logs)
+    assert any("in place" in line for line in logs)
+    assert not any("detach" in call.args[0] for call in run.call_args_list)
 
 
 def test_wait_for_file_drains_a_chatty_child(tmp_path: Path) -> None:
@@ -485,7 +487,9 @@ def test_wait_for_file_tolerates_invalid_child_output(tmp_path: Path) -> None:
     target = tmp_path / "dislocker-file"
     script = (
         "import pathlib, sys\n"
-        "sys.stdout.buffer.write(b'\\xff\\xfe bad bytes\\n')\n"
+        # More than a pipe buffer of invalid bytes: a drain that dies on the
+        # first decode error would let the child block here forever.
+        "sys.stdout.buffer.write(b'\\xff' * 300000)\n"
         "sys.stdout.buffer.flush()\n"
         f"pathlib.Path({str(target)!r}).touch()\n"
     )

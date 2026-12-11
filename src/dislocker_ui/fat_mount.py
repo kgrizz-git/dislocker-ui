@@ -94,28 +94,34 @@ def mount_fat(
         # that mount_msdos/mount_exfat load is gone. diskutil routes to FSKit.
         log(f"{helper} unavailable on this macOS; mounting through diskutil (FSKit)…")
         _run(_diskutil_mount_cmd(req.readonly, safe_disk, safe_mount, safe_uid, safe_gid), log)
-        _require_owner_only(safe_mount)
+        _require_owner_only(safe_mount, log)
     return False
 
 
-def _require_owner_only(mountpoint: Path) -> None:
+def _require_owner_only(mountpoint: Path, log: LogFn) -> None:
     """Refuse a fallback mount that is accessible beyond its owner.
 
     ``-mountOptions`` normally yields mode 0700. If a future FSKit ignores it
-    the decrypted volume would be readable by other local users, so fail (the
-    caller's cleanup unmounts) instead of leaving it exposed.
+    the decrypted volume would be readable by other local users, so put the
+    volume back before failing rather than leaving it exposed.
     """
-    from dislocker_ui.runner import RunnerError
+    from dislocker_ui.runner import RunnerError, _run
 
     try:
         mode = stat.S_IMODE(mountpoint.stat().st_mode)
     except OSError as exc:
         raise RunnerError(f"Could not check access on {mountpoint}: {exc}") from exc
-    if mode & 0o077:
-        raise RunnerError(
-            f"{mountpoint} is accessible beyond its owner (mode {mode:03o}); refusing to "
-            "expose the decrypted volume. This macOS/FSKit behaviour should be reported."
-        )
+    if not mode & 0o077:
+        return
+    try:
+        _run([_DISKUTIL, "unmount", str(mountpoint)], log, check=False, timeout=10)
+        _run([_DISKUTIL, "unmount", "force", str(mountpoint)], log, check=False, timeout=10)
+    except RunnerError as exc:
+        log(f"Warning: could not unmount the refused volume ({exc})")
+    raise RunnerError(
+        f"{mountpoint} is accessible beyond its owner (mode {mode:03o}); refused and "
+        "unmounted. This macOS/FSKit behaviour should be reported."
+    )
 
 
 def _diskutil_mount_cmd(
