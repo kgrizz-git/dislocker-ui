@@ -24,17 +24,20 @@ Requirements:
 
 from __future__ import annotations
 
+import io
 import os
 import re
 import shutil
 import stat
 import subprocess
 import tempfile
+import threading
 import time
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from enum import Enum
 from pathlib import Path
+from typing import cast
 
 from dislocker_ui.deps import DepsStatus
 from dislocker_ui.fat_mount import mount_fat as _mount_fat
@@ -48,6 +51,8 @@ from dislocker_ui.mount_policy import (
 )
 from dislocker_ui.ntfs_mount import assert_mount_owner as _assert_mount_owner
 from dislocker_ui.ntfs_mount import mount_ntfs as _mount_ntfs
+from dislocker_ui.recovery_key import RecoveryKeyError, normalize_recovery_password
+from dislocker_ui.redact import redact_secrets
 from dislocker_ui.session import (
     MountSession,
     active_session_path_for_user,
@@ -66,6 +71,7 @@ from dislocker_ui.unmount_steps import (
     _clear_stale_session,
     _detach_raw_disk,
     _expected_image_path,
+    _is_mounted,
     _normalized_hdiutil_image_path,
     _remove_empty_ntfs_dir,
     _remove_fuse_dir,
@@ -115,6 +121,9 @@ def mount_volume(
     Privileged child calls this with elevated=True and euid==0 (no re-entry).
     """
     from dislocker_ui.elevate import elevation_transaction, needs_elevation, run_elevated_mount
+
+    # Normalize before the admin prompt; the child re-checks (idempotent).
+    req = _normalize_recovery_secret(req)
 
     if not elevated and needs_elevation():
         # Reject an already-active session here, before prompting for admin
@@ -172,7 +181,7 @@ def _mount_in_process(
     fuse_log_handle: object | None = None,
 ) -> MountSession:
     """In-process mount pipeline (root / already elevated / non-Darwin)."""
-    req = _canonicalize_bek_secret(req)
+    req = _canonicalize_bek_secret(_normalize_recovery_secret(req))
     volume = _validate_mount_request(req, deps, log, session_path=session_path)
     fuse_mount = _prepare_fuse_mount(req, elevated=elevated, session_path=session_path, uid=uid)
     ntfs_mount = _allocate_volume_path(req.volume_label)
@@ -257,6 +266,9 @@ def _fuse_popen_kwargs(elevated: bool, fuse_log_handle: object | None) -> dict[s
         "stdout": subprocess.PIPE,
         "stderr": subprocess.STDOUT,
         "text": True,
+        # A damaged child can emit invalid UTF-8; keep draining with
+        # replacement characters instead of killing the reader thread.
+        "errors": "replace",
     }
 
 
@@ -357,6 +369,16 @@ def _canonicalize_bek_secret(req: MountRequest) -> MountRequest:
     )
 
 
+def _normalize_recovery_secret(req: MountRequest) -> MountRequest:
+    """Accept a recovery password with or without dashes; reject typos early."""
+    if req.method != UnlockMethod.RECOVERY_PASSWORD:
+        return req
+    try:
+        return cast(MountRequest, replace(req, secret=normalize_recovery_password(req.secret)))
+    except RecoveryKeyError as exc:
+        raise RunnerError(str(exc)) from exc
+
+
 def _validate_mount_request(
     req: MountRequest,
     deps: DepsStatus,
@@ -442,7 +464,8 @@ def _build_dislocker_cmd(
 ) -> list[str]:
     """Assemble the dislocker-fuse argv (includes secret; do not log raw)."""
     assert deps.dislocker_fuse
-    cmd = [deps.dislocker_fuse, "-V", req.volume]
+    # -v = ERROR level, so key errors show; -vvvv (DEBUG) prints the password.
+    cmd = [deps.dislocker_fuse, "-v", "-V", req.volume]
     if req.readonly:
         cmd.append("-r")
 
@@ -482,22 +505,71 @@ def _wait_for_file(
     diagnostic_log_path: Path | None = None,
 ) -> None:
     """Wait until dislocker-file exists or the fuse process exits."""
+    # Drain stdout for the child's whole startup: with ERROR verbosity a
+    # failing or damaged volume can fill the pipe buffer, which would block the
+    # child before it ever creates dislocker-file. libfuse's daemonize redirects
+    # stdout to /dev/null, so the drain ends there (or at exit/termination) and
+    # only startup output is ever captured.
+    drain = _PipeDrain(proc.stdout) if isinstance(proc.stdout, io.TextIOBase) else None
+    if drain is not None:
+        drain.start()
     deadline = time.time() + timeout_s
     while time.time() < deadline:
         if path.exists():
             log(f"Found {path}")
             return
-        if proc.poll() is not None:
-            detail = ""
-            if proc.stdout is not None:
-                detail = proc.stdout.read() or ""
-            elif diagnostic_log_path is not None:
-                detail = f"See privileged diagnostic log: {diagnostic_log_path}"
+        # Exit 0 means dislocker-fuse daemonized; macFUSE may still be
+        # finishing the mount, so keep waiting for the file.
+        if proc.poll() not in (None, 0):
             raise RunnerError(
-                "dislocker-fuse exited before creating dislocker-file.\n" + detail.strip()
+                "dislocker-fuse exited before creating dislocker-file.\n"
+                + _failure_detail(drain, diagnostic_log_path)
             )
         time.sleep(0.25)
-    raise RunnerError(f"Timed out waiting for {path}")
+    detail = _failure_detail(drain, diagnostic_log_path)
+    raise RunnerError(f"Timed out waiting for {path}" + (f"\n{detail}" if detail else ""))
+
+
+def _failure_detail(drain: _PipeDrain | None, diagnostic_log_path: Path | None) -> str:
+    """Return the child's drained output, or where to find the root log."""
+    detail = drain.tail() if drain is not None else ""
+    if detail:
+        # Defense in depth: ERROR-level output should never carry the secret,
+        # but never hand unmasked child text to the log or an exception.
+        return redact_secrets(detail)
+    if diagnostic_log_path is not None:
+        return f"See privileged diagnostic log: {diagnostic_log_path}"
+    return ""
+
+
+class _PipeDrain(threading.Thread):
+    """Read a child's stdout continuously so the child never blocks on it.
+
+    Runs until the pipe closes (fuse daemonize, exit, or termination) and
+    keeps only the tail for diagnostics, so output cannot grow without bound.
+    """
+
+    _TAIL_CHARS = 8 * 1024
+
+    def __init__(self, stream: io.TextIOBase) -> None:
+        super().__init__(daemon=True, name="dislocker-output")
+        self._stream = stream
+        self._lock = threading.Lock()
+        self._tail = ""
+
+    def run(self) -> None:
+        try:
+            while line := self._stream.readline(4096):
+                with self._lock:
+                    self._tail = (self._tail + line)[-self._TAIL_CHARS :]
+        except (OSError, ValueError):
+            return
+
+    def tail(self) -> str:
+        """Return the retained tail, waiting briefly for the reader to finish."""
+        self.join(timeout=0.2)
+        with self._lock:
+            return self._tail.strip()
 
 
 def _hdiutil_attach(deps: DepsStatus, image: Path, log: LogFn) -> str:
@@ -555,25 +627,46 @@ def _best_effort_cleanup(
     session_path: Path | None = None,
 ) -> None:
     """Attempt to undo partial mount state after a failure."""
-    if ntfs_mount.exists():
-        subprocess.run(["/sbin/umount", str(ntfs_mount)], check=False, capture_output=True)
+    if _cleanup_volume(ntfs_mount, log):
+        # Never detach the image or the FUSE layer under a live volume.
+        log(f"Cleanup left {ntfs_mount} and its backing image in place; unmount it manually")
+        return
     if raw_disk:
-        images = _attached_disk_images(HDIUTIL)
-        expected = _expected_image_path(str(fuse_mount), "dislocker-file")
-        actual = images.get(raw_disk) if images is not None else None
-        if actual is not None and _normalized_hdiutil_image_path(actual) == expected:
-            subprocess.run(
-                [HDIUTIL, "detach", "-force", raw_disk],
-                check=False,
-                capture_output=True,
-            )
-        else:
-            log(f"raw disk {raw_disk} not verified as our image; left attached — detach manually")
+        _detach_attached_image(raw_disk, fuse_mount, log)
     if fuse_mount.exists():
         subprocess.run(["/sbin/umount", str(fuse_mount)], check=False, capture_output=True)
         shutil.rmtree(fuse_mount, ignore_errors=True)
     clear_session(session_path)
     log("Partial cleanup done")
+
+
+def _cleanup_volume(ntfs_mount: Path, log: LogFn) -> bool:
+    """Unmount the failed volume; return True when it is still mounted."""
+    if not ntfs_mount.exists():
+        return False
+    result = subprocess.run(["/sbin/umount", str(ntfs_mount)], check=False, capture_output=True)
+    if result.returncode == 0 or not _is_mounted(str(ntfs_mount)):
+        return False
+    log(
+        f"WARNING: {ntfs_mount} may still be mounted; the cleanup umount failed. "
+        "Unmount it manually (diskutil unmount) and check its contents."
+    )
+    return True
+
+
+def _detach_attached_image(raw_disk: str, fuse_mount: Path, log: LogFn) -> None:
+    """Detach *raw_disk* only when it still backs our dislocker-file image."""
+    images = _attached_disk_images(HDIUTIL)
+    expected = _expected_image_path(str(fuse_mount), "dislocker-file")
+    actual = images.get(raw_disk) if images is not None else None
+    if actual is not None and _normalized_hdiutil_image_path(actual) == expected:
+        subprocess.run(
+            [HDIUTIL, "detach", "-force", raw_disk],
+            check=False,
+            capture_output=True,
+        )
+    else:
+        log(f"raw disk {raw_disk} not verified as our image; left attached — detach manually")
 
 
 def _validate_volume_label(label: str) -> None:

@@ -12,7 +12,11 @@ Requirements:
 from __future__ import annotations
 
 import contextlib
+import os
+import subprocess
+import sys
 import tempfile
+import threading
 from collections.abc import Iterator
 from pathlib import Path
 from unittest.mock import MagicMock, patch
@@ -28,15 +32,19 @@ from dislocker_ui.runner import (
     MountRequest,
     RunnerError,
     UnlockMethod,
+    _best_effort_cleanup,
     _canonicalize_bek_secret,
     _diagnostic_log_path,
     _fuse_popen_kwargs,
+    _PipeDrain,
     _prepare_fuse_mount,
     _wait_for_file,
     mount_volume,
     unmount_volume,
 )
 from dislocker_ui.session import MountSession
+
+_TMP = Path(tempfile.gettempdir())
 
 
 def _fake_elevation_transaction(session_path: Path, log_path: Path):
@@ -77,7 +85,7 @@ def test_mount_dispatches_to_elevate_when_needed() -> None:
         patch("dislocker_ui.runner.load_session", return_value=None),
         patch(
             "dislocker_ui.elevate.elevation_transaction",
-            _fake_elevation_transaction(Path("/tmp/s.json"), Path("/tmp/l.log")),
+            _fake_elevation_transaction(_TMP / "s.json", _TMP / "l.log"),
         ),
         patch("dislocker_ui.elevate.run_elevated_mount", return_value=session) as elev,
         patch("dislocker_ui.runner._mount_in_process") as inproc,
@@ -86,6 +94,52 @@ def test_mount_dispatches_to_elevate_when_needed() -> None:
     assert result is session
     elev.assert_called_once()
     inproc.assert_not_called()
+
+
+_RECOVERY_KEY = "000011-000022-000033-000044-000055-000066-000077-720885"
+
+
+def test_mount_rejects_malformed_recovery_key_before_elevating() -> None:
+    """A bad recovery password fails before any administrator prompt."""
+    req = MountRequest(
+        volume="/dev/disk2s1",
+        method=UnlockMethod.RECOVERY_PASSWORD,
+        secret="1234",
+        readonly=True,
+    )
+    deps = _deps()
+    with (
+        patch("dislocker_ui.elevate.needs_elevation", return_value=True),
+        patch("dislocker_ui.elevate.run_elevated_mount") as elev,
+        patch("dislocker_ui.elevate.elevation_transaction") as txn,
+        pytest.raises(RunnerError, match="48 digits"),
+    ):
+        mount_volume(req, deps, _log)
+    elev.assert_not_called()
+    txn.assert_not_called()
+
+
+def test_mount_normalizes_recovery_key_before_elevating() -> None:
+    """The elevated request carries the canonical dashed recovery password."""
+    req = MountRequest(
+        volume="/dev/disk2s1",
+        method=UnlockMethod.RECOVERY_PASSWORD,
+        secret=_RECOVERY_KEY.replace("-", ""),
+        readonly=True,
+    )
+    session = MagicMock(spec=MountSession)
+    deps = _deps()
+    with (
+        patch("dislocker_ui.elevate.needs_elevation", return_value=True),
+        patch("dislocker_ui.runner.load_session", return_value=None),
+        patch(
+            "dislocker_ui.elevate.elevation_transaction",
+            _fake_elevation_transaction(_TMP / "s.json", _TMP / "l.log"),
+        ),
+        patch("dislocker_ui.elevate.run_elevated_mount", return_value=session) as elev,
+    ):
+        assert mount_volume(req, deps, _log) is session
+    assert elev.call_args.args[0].secret == _RECOVERY_KEY
 
 
 def test_mount_rejects_active_session_before_elevating() -> None:
@@ -98,8 +152,8 @@ def test_mount_rejects_active_session_before_elevating() -> None:
     )
     existing = MountSession(
         volume="/dev/disk2s1",
-        fuse_mount="/tmp/f",
-        dislocker_file="/tmp/f/dislocker-file",
+        fuse_mount=str(_TMP / "f"),
+        dislocker_file=str(_TMP / "f" / "dislocker-file"),
         raw_disk="/dev/disk9",
         ntfs_mount="/Volumes/X",
         readonly=True,
@@ -187,7 +241,7 @@ def test_elevated_fuse_failure_names_the_diagnostic_log() -> None:
     proc.stdout = None
     with pytest.raises(RunnerError, match=r"operation\.log"):
         _wait_for_file(
-            Path("/tmp/missing-dislocker-file"),
+            _TMP / "missing-dislocker-file",
             proc,
             lambda _m: None,
             timeout_s=1,
@@ -269,6 +323,7 @@ def test_fuse_popen_output_and_diagnostic_paths_follow_elevation_mode() -> None:
     assert elevated["start_new_session"] is True
     assert standard["stdout"] is not handle
     assert standard["text"] is True
+    assert standard["errors"] == "replace"
     assert _diagnostic_log_path(True, session_path) == session_path.parent / "operation.log"
     assert _diagnostic_log_path(False, session_path) is None
 
@@ -277,8 +332,8 @@ def test_unmount_reelevates_when_session_elevated() -> None:
     """Elevated sessions re-prompt via run_elevated_unmount."""
     session = MountSession(
         volume="/dev/disk2s1",
-        fuse_mount="/tmp/f",
-        dislocker_file="/tmp/f/dislocker-file",
+        fuse_mount=str(_TMP / "f"),
+        dislocker_file=str(_TMP / "f" / "dislocker-file"),
         raw_disk="/dev/disk9",
         ntfs_mount="/Volumes/X",
         readonly=True,
@@ -290,7 +345,7 @@ def test_unmount_reelevates_when_session_elevated() -> None:
         patch("dislocker_ui.elevate.needs_elevation", return_value=True),
         patch(
             "dislocker_ui.elevate.elevation_transaction",
-            _fake_elevation_transaction(Path("/tmp/s.json"), Path("/tmp/l.log")),
+            _fake_elevation_transaction(_TMP / "s.json", _TMP / "l.log"),
         ),
         patch("dislocker_ui.elevate.run_elevated_unmount") as elev,
     ):
@@ -329,3 +384,140 @@ def test_bek_canonicalize_tilde_expands(tmp_path: Path, monkeypatch: pytest.Monk
     out = _canonicalize_bek_secret(req)
     assert out.secret == str(bek.resolve())
     assert "~" not in out.secret
+
+
+def test_daemonized_fuse_exit_keeps_waiting_for_the_file(tmp_path: Path) -> None:
+    """dislocker-fuse exits 0 when it forks; the file may appear just after."""
+    target = tmp_path / "dislocker-file"
+    proc = MagicMock()
+    calls = {"n": 0}
+
+    def poll() -> int:
+        calls["n"] += 1
+        if calls["n"] == 2:
+            target.touch()
+        return 0
+
+    proc.poll.side_effect = poll
+    _wait_for_file(target, proc, lambda _m: None, timeout_s=5)
+    assert target.exists()
+
+
+def test_daemonized_fuse_without_file_times_out(tmp_path: Path) -> None:
+    proc = MagicMock()
+    proc.poll.return_value = 0
+    with pytest.raises(RunnerError, match="Timed out"):
+        _wait_for_file(tmp_path / "dislocker-file", proc, lambda _m: None, timeout_s=0.3)
+
+
+def test_daemonized_fuse_failure_reports_buffered_error(tmp_path: Path) -> None:
+    """A daemonized child's error is reported, with secrets redacted."""
+    read_fd, write_fd = os.pipe()
+    proc = MagicMock()
+    proc.poll.return_value = 0  # the parent exited 0 after forking the daemon
+    proc.stdout = os.fdopen(read_fd, "r")
+    # Keep the write end open, as a live daemon would: a blocking read here
+    # would hang instead of reporting the error. Close it after 2s so a
+    # regression fails the test instead of stalling the suite.
+    closed = threading.Event()
+
+    def _close_later() -> None:
+        if not closed.wait(2.0):
+            os.close(write_fd)
+
+    threading.Thread(target=_close_later, daemon=True).start()
+    os.write(write_fd, b"fuse: bad mount point --user-password=top-secret\n")
+    try:
+        with pytest.raises(RunnerError, match="bad mount point") as info:
+            _wait_for_file(
+                tmp_path / "dislocker-file",
+                proc,
+                lambda _m: None,
+                timeout_s=0.1,
+            )
+        assert "top-secret" not in str(info.value)
+        assert "--user-password=***" in str(info.value)
+    finally:
+        closed.set()
+        with contextlib.suppress(OSError):
+            os.close(write_fd)
+        proc.stdout.close()
+
+
+def test_cleanup_warns_when_volume_umount_fails(tmp_path: Path) -> None:
+    """A failed cleanup umount is reported and nothing is detached under it."""
+    ntfs = tmp_path / "mnt"
+    ntfs.mkdir()
+    logs: list[str] = []
+    with patch(
+        "dislocker_ui.runner.subprocess.run",
+        return_value=MagicMock(returncode=1, stdout="", stderr="busy"),
+    ) as run:
+        _best_effort_cleanup(ntfs.parent / "fuse", ntfs, "/dev/disk9", logs.append)
+    assert any("may still be mounted" in line and "Unmount it manually" in line for line in logs)
+    assert any("in place" in line for line in logs)
+    assert not any("detach" in call.args[0] for call in run.call_args_list)
+
+
+def test_wait_for_file_drains_a_chatty_child(tmp_path: Path) -> None:
+    """A child writing more than the pipe buffer still reaches the mount."""
+    target = tmp_path / "dislocker-file"
+    script = (
+        "import pathlib, sys\n"
+        "sys.stdout.write('x' * 300000)\n"
+        "sys.stdout.flush()\n"
+        f"pathlib.Path({str(target)!r}).touch()\n"
+    )
+    child = subprocess.Popen(
+        [sys.executable, "-c", script],
+        stdout=subprocess.PIPE,
+        stderr=subprocess.STDOUT,
+        text=True,
+    )
+    try:
+        _wait_for_file(target, child, lambda _m: None, timeout_s=10)
+    finally:
+        child.kill()
+        child.wait()
+    assert target.exists()
+
+
+def test_wait_for_file_tolerates_invalid_child_output(tmp_path: Path) -> None:
+    """Invalid UTF-8 from the child does not kill the drain or the mount."""
+    target = tmp_path / "dislocker-file"
+    script = (
+        "import pathlib, sys\n"
+        # More than a pipe buffer of invalid bytes: a drain that dies on the
+        # first decode error would let the child block here forever.
+        "sys.stdout.buffer.write(b'\\xff' * 300000)\n"
+        "sys.stdout.buffer.flush()\n"
+        f"pathlib.Path({str(target)!r}).touch()\n"
+    )
+    child = subprocess.Popen(
+        [sys.executable, "-c", script],
+        **_fuse_popen_kwargs(False, None),
+    )
+    try:
+        _wait_for_file(target, child, lambda _m: None, timeout_s=10)
+    finally:
+        child.kill()
+        child.wait()
+    assert target.exists()
+
+
+def test_pipe_drain_keeps_only_the_tail() -> None:
+    """Drained output is bounded, so a chatty child cannot grow it."""
+    read_fd, write_fd = os.pipe()
+    stream = os.fdopen(read_fd, "r")
+    writer = os.fdopen(write_fd, "w")
+    drain = _PipeDrain(stream)
+    drain.start()
+    for index in range(2000):
+        writer.write(f"line {index:04d}\n")
+    writer.close()
+    try:
+        tail = drain.tail()
+    finally:
+        stream.close()
+    assert len(tail) <= _PipeDrain._TAIL_CHARS
+    assert tail.endswith("line 1999")

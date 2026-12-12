@@ -7,6 +7,39 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 Developer / harness-only notes live in [`CHANGELOG.dev.md`](CHANGELOG.dev.md).
 
+## [0.7.2] - 2026-12-10
+
+### Fixed
+
+- A mount no longer fails with "exited before creating dislocker-file"
+  when dislocker-fuse forks into the background before macFUSE finishes
+  the mount. Those false failures left decrypted FUSE mounts behind. The
+  forked process's output is drained as it is produced, so a chatty or
+  failing daemon cannot block on a full pipe, and its own error is reported
+  instead of a bare timeout.
+- FAT and ExFAT volumes mount again on macOS versions that serve those
+  filesystems only through FSKit. When `mount_msdos` or `mount_exfat`
+  reports the filesystem is not available, the app mounts through
+  `diskutil` instead, asking for the caller's uid/gid and owner-only
+  permissions (mode 700) through `-mountOptions`. Those are requests, not a
+  guarantee: if macOS ignores them and the mounted root is group- or
+  world-accessible, the mount is refused and unmounted. If that unmount
+  fails too, the app warns and leaves the image attached instead of
+  detaching it under a live mount.
+- The recovery password field now accepts the key with dashes, spaces, or
+  no separators, and ignores a pasted newline. The app checks each of the
+  eight groups before starting dislocker and before asking for administrator
+  rights, so a typo is reported with its group number instead of a bare
+  "exited before creating dislocker-file".
+- dislocker now runs at ERROR verbosity, so a rejected key or other error
+  shows in the log instead of an empty failure.
+- Unmounting a volume no longer jumps straight to a forced unmount when it
+  is briefly busy after a write. It flushes with `sync`, runs `umount`, then
+  a plain `diskutil unmount` that waits for Spotlight and Finder, and only
+  forces as a last resort, warning that recently written files should be
+  verified once the volume is remounted. A flush that hangs is skipped
+  after ten seconds instead of blocking the unmount.
+
 ## [0.7.1] - 2026-11-14
 
 ### Security

@@ -28,6 +28,7 @@ from typing import Any, TextIO
 
 from dislocker_ui.deps import discover_privileged_deps
 from dislocker_ui.mount_policy import is_physical_volume, is_safe_volume_label
+from dislocker_ui.redact import redact_secrets
 from dislocker_ui.runner import (
     MountRequest,
     RunnerError,
@@ -335,11 +336,7 @@ def _format_unexpected(exc: BaseException) -> str:
     composed = f"unexpected error: {exc}\n" + "".join(
         traceback.format_exception(type(exc), exc, exc.__traceback__)
     )
-    return re.sub(
-        r"(?P<option>--(?:user|recovery)-password|--bekfile)(?P<separator>=|[ \t]+)\S+",
-        r"\g<option>\g<separator>***",
-        composed,
-    )
+    return redact_secrets(composed)
 
 
 if __name__ == "__main__":

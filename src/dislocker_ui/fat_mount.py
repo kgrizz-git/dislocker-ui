@@ -19,17 +19,20 @@ Requirements:
 from __future__ import annotations
 
 import re
+import stat
 from collections.abc import Callable
 from pathlib import Path
 from typing import Protocol
 
 from dislocker_ui.mount_policy import PHYSICAL_VOLUME_RE
 from dislocker_ui.ntfs_mount import resolve_mount_owner
+from dislocker_ui.unmount_steps import _is_mounted
 
 LogFn = Callable[[str], None]
 
 _MOUNT_MSDOS = "/sbin/mount_msdos"
 _MOUNT_EXFAT = "/sbin/mount_exfat"
+_DISKUTIL = "/usr/sbin/diskutil"
 _MAX_POSIX_ID = 0x7FFFFFFF
 # Absolute path with safe path characters only (no shell metacharacters).
 _SAFE_ABS_PATH_RE = re.compile(r"^(/[A-Za-z0-9._-]+)+$")
@@ -63,7 +66,7 @@ def mount_fat(
     Disk, mountpoint, and uid/gid are validated/sanitized before building argv
     so only allow-listed values reach ``subprocess`` (Sonar pythonsecurity:S8705).
     """
-    from dislocker_ui.runner import _run
+    from dislocker_ui.runner import RunnerError, _run
 
     helper = _helper_for_kind(kind)
     safe_disk = _require_physical_disk(raw_disk)
@@ -83,8 +86,71 @@ def mount_fat(
     if req.readonly:
         cmd.extend(["-o", "rdonly"])
     cmd.extend([safe_disk, str(safe_mount)])
-    _run(cmd, log)
+    try:
+        _run(cmd, log)
+    except RunnerError as exc:
+        if "filesystem is not available" not in str(exc).lower():
+            raise
+        # Newer macOS serves FAT/ExFAT through FSKit only; the legacy kext
+        # that mount_msdos/mount_exfat load is gone. diskutil routes to FSKit.
+        log(f"{helper} unavailable on this macOS; mounting through diskutil (FSKit)…")
+        _run(_diskutil_mount_cmd(req.readonly, safe_disk, safe_mount, safe_uid, safe_gid), log)
+        _require_owner_only(safe_mount, log)
     return False
+
+
+def _require_owner_only(mountpoint: Path, log: LogFn) -> None:
+    """Refuse a fallback mount that is accessible beyond its owner.
+
+    ``-mountOptions`` normally yields mode 0700. If a future FSKit ignores it
+    the decrypted volume would be readable by other local users, so put the
+    volume back before failing rather than leaving it exposed.
+    """
+    from dislocker_ui.runner import RunnerError, _run
+
+    try:
+        mode = stat.S_IMODE(mountpoint.stat().st_mode)
+    except OSError as exc:
+        raise RunnerError(f"Could not check access on {mountpoint}: {exc}") from exc
+    if not mode & 0o077:
+        return
+    try:
+        _run([_DISKUTIL, "unmount", str(mountpoint)], log, check=False, timeout=10)
+    except RunnerError as exc:
+        log(f"Warning: plain unmount of the refused volume failed ({exc})")
+    # Re-check after every attempt, including a timeout: the command may have
+    # completed before it hung, so its failure alone does not mean still mounted.
+    still_mounted = _is_mounted(str(mountpoint))
+    if still_mounted:
+        try:
+            _run([_DISKUTIL, "unmount", "force", str(mountpoint)], log, check=False, timeout=10)
+        except RunnerError as exc:
+            log(f"Warning: forced unmount of the refused volume failed ({exc})")
+        still_mounted = _is_mounted(str(mountpoint))
+    outcome = (
+        "may still be mounted; unmount it manually" if still_mounted else "refused and unmounted"
+    )
+    raise RunnerError(
+        f"{mountpoint} is accessible beyond its owner (mode {mode:03o}); {outcome}. "
+        "This macOS/FSKit behaviour should be reported."
+    )
+
+
+def _diskutil_mount_cmd(
+    readonly: bool, safe_disk: str, safe_mount: Path, uid: str, gid: str
+) -> list[str]:
+    """Return the diskutil argv that mounts *safe_disk* at *safe_mount*.
+
+    FSKit, the only FAT/ExFAT provider on current macOS, ignores the helper's
+    ``-u``/``-g``/``-m``, so ownership and owner-only permissions are passed
+    through ``-mountOptions``. Without them the volume is mounted by the
+    mounting (root) account with macOS default access.
+    """
+    cmd = [_DISKUTIL, "mount"]
+    if readonly:
+        cmd.append("readOnly")
+    cmd.extend(["-mountOptions", f"uid={uid},gid={gid},mask=700"])
+    return [*cmd, "-mountPoint", str(safe_mount), safe_disk]
 
 
 def _helper_for_kind(kind: str) -> str:

@@ -266,3 +266,257 @@ def test_mount_fat_rejects_unsafe_mountpoint() -> None:
             uid=501,
             gid=20,
         )
+
+
+def _fat_req(readonly: bool) -> MountRequest:
+    return MountRequest(
+        volume="/dev/disk2s1",
+        method=UnlockMethod.USER_PASSWORD,
+        secret="secret",
+        readonly=readonly,
+        volume_label="CMR",
+    )
+
+
+def test_mount_fat_falls_back_to_diskutil_when_kext_missing(tmp_path: Path) -> None:
+    """FSKit-only macOS: mount_msdos cannot load its kext, so diskutil mounts."""
+    from dislocker_ui.runner import RunnerError
+
+    mountpoint = tmp_path / "mnt"
+    mountpoint.mkdir()
+    mountpoint.chmod(0o700)
+    req = _fat_req(True)
+    errors = [RunnerError("mount_msdos: msdos filesystem is not available"), None]
+
+    def run(cmd: list[str], _log: object) -> None:
+        err = errors.pop(0)
+        if err:
+            raise err
+
+    with patch("dislocker_ui.runner._run", side_effect=run) as mock:
+        mount_fat(
+            req,
+            "/dev/disk7",
+            mountpoint,
+            lambda _m: None,
+            kind="msdos",
+            uid=501,
+            gid=20,
+        )
+    # FSKit ignores the helper's -u/-g/-m: ownership and owner-only mode must
+    # survive into the fallback or the volume mounts with default access.
+    assert mock.call_args.args[0] == [
+        "/usr/sbin/diskutil",
+        "mount",
+        "readOnly",
+        "-mountOptions",
+        "uid=501,gid=20,mask=700",
+        "-mountPoint",
+        str(mountpoint),
+        "/dev/disk7",
+    ]
+
+
+def test_mount_fat_diskutil_fallback_rw_omits_readonly(tmp_path: Path) -> None:
+    """The read/write fallback keeps ownership but does not pass readOnly."""
+    from dislocker_ui.runner import RunnerError
+
+    calls: list[list[str]] = []
+    mountpoint = tmp_path / "m"
+    mountpoint.mkdir()
+    mountpoint.chmod(0o700)
+
+    def run(cmd: list[str], _log: object) -> None:
+        calls.append(cmd)
+        if len(calls) == 1:
+            raise RunnerError("mount_exfat: exfat filesystem is not available")
+
+    with patch("dislocker_ui.runner._run", side_effect=run):
+        mount_fat(
+            _fat_req(False),
+            "/dev/disk7",
+            mountpoint,
+            lambda _m: None,
+            kind="exfat",
+            uid=501,
+            gid=20,
+        )
+    assert len(calls) == 2
+    assert calls[1] == [
+        "/usr/sbin/diskutil",
+        "mount",
+        "-mountOptions",
+        "uid=501,gid=20,mask=700",
+        "-mountPoint",
+        str(mountpoint),
+        "/dev/disk7",
+    ]
+
+
+def test_mount_fat_other_errors_are_not_retried(tmp_path: Path) -> None:
+    from dislocker_ui.runner import RunnerError
+
+    req = _fat_req(True)
+    mountpoint = tmp_path / "m"
+    with (
+        patch("dislocker_ui.runner._run", side_effect=RunnerError("Device busy")) as run,
+        pytest.raises(RunnerError, match="busy"),
+    ):
+        mount_fat(req, "/dev/disk7", mountpoint, lambda _m: None, kind="msdos")
+    assert run.call_count == 1
+
+
+@pytest.mark.parametrize("mode", [0o700, 0o500])
+def test_mount_fat_diskutil_fallback_accepts_owner_only(tmp_path: Path, mode: int) -> None:
+    """An owner-only fallback mount is allowed."""
+    from dislocker_ui.runner import RunnerError
+
+    mountpoint = tmp_path / "m"
+    mountpoint.mkdir()
+    mountpoint.chmod(mode)
+    req = _fat_req(True)
+    errors = [RunnerError("mount_msdos: msdos filesystem is not available"), None]
+
+    def run(_cmd: list[str], _log: object) -> None:
+        err = errors.pop(0)
+        if err:
+            raise err
+
+    with patch("dislocker_ui.runner._run", side_effect=run):
+        mount_fat(
+            req,
+            "/dev/disk7",
+            mountpoint,
+            lambda _m: None,
+            kind="msdos",
+            uid=501,
+            gid=20,
+        )
+
+
+def test_mount_fat_diskutil_fallback_rejects_shared_access(tmp_path: Path) -> None:
+    """A shared-access fallback is unmounted before the mount is refused."""
+    from dislocker_ui.runner import RunnerError
+
+    mountpoint = tmp_path / "m"
+    mountpoint.mkdir()
+    mountpoint.chmod(0o755)
+    calls: list[list[str]] = []
+    req = _fat_req(True)
+
+    def run(cmd: list[str], _log: object, **_kwargs: object) -> None:
+        calls.append(list(cmd))
+        if cmd[0] == "/sbin/mount_msdos":
+            raise RunnerError("mount_msdos: msdos filesystem is not available")
+
+    with (
+        patch("dislocker_ui.runner._run", side_effect=run),
+        # Still mounted after the plain unmount; the forced one clears it.
+        patch("dislocker_ui.fat_mount._is_mounted", side_effect=[True, False]),
+        pytest.raises(RunnerError, match="refused and unmounted"),
+    ):
+        mount_fat(
+            req,
+            "/dev/disk7",
+            mountpoint,
+            lambda _m: None,
+            kind="msdos",
+            uid=501,
+            gid=20,
+        )
+    assert calls[-2:] == [
+        ["/usr/sbin/diskutil", "unmount", str(mountpoint)],
+        ["/usr/sbin/diskutil", "unmount", "force", str(mountpoint)],
+    ]
+
+
+def test_mount_fat_refusal_skips_force_when_plain_unmount_works(tmp_path: Path) -> None:
+    """A successful plain unmount is not escalated to a forced one."""
+    from dislocker_ui.runner import RunnerError
+
+    mountpoint = tmp_path / "m"
+    mountpoint.mkdir()
+    mountpoint.chmod(0o755)
+    calls: list[list[str]] = []
+    req = _fat_req(True)
+
+    def run(cmd: list[str], _log: object, **_kwargs: object) -> None:
+        calls.append(list(cmd))
+        if cmd[0] == "/sbin/mount_msdos":
+            raise RunnerError("mount_msdos: msdos filesystem is not available")
+
+    with (
+        patch("dislocker_ui.runner._run", side_effect=run),
+        patch("dislocker_ui.fat_mount._is_mounted", return_value=False),
+        pytest.raises(RunnerError, match="refused and unmounted"),
+    ):
+        mount_fat(
+            req,
+            "/dev/disk7",
+            mountpoint,
+            lambda _m: None,
+            kind="msdos",
+            uid=501,
+            gid=20,
+        )
+    assert calls[-1] == ["/usr/sbin/diskutil", "unmount", str(mountpoint)]
+    assert not any("force" in cmd for cmd in calls)
+
+
+def test_mount_fat_refusal_rechecks_state_after_a_failed_unmount(tmp_path: Path) -> None:
+    """A timed-out unmount is followed by a mount-table check, not a blind force."""
+    from dislocker_ui.runner import RunnerError
+
+    mountpoint = tmp_path / "m"
+    mountpoint.mkdir()
+    mountpoint.chmod(0o755)
+    calls: list[list[str]] = []
+    logs: list[str] = []
+    req = _fat_req(True)
+
+    def run(cmd: list[str], _log: object, **_kwargs: object) -> None:
+        calls.append(list(cmd))
+        if cmd[0] == "/sbin/mount_msdos":
+            raise RunnerError("mount_msdos: msdos filesystem is not available")
+        if cmd[1:2] == ["mount"]:
+            return
+        raise RunnerError("Command timed out after 10 seconds: /usr/sbin/diskutil")
+
+    with (
+        patch("dislocker_ui.runner._run", side_effect=run),
+        # The unmount call hung, but the volume is gone: no forced retry.
+        patch("dislocker_ui.fat_mount._is_mounted", return_value=False),
+        pytest.raises(RunnerError, match="refused and unmounted"),
+    ):
+        mount_fat(req, "/dev/disk7", mountpoint, logs.append, kind="msdos", uid=501, gid=20)
+    assert not any("force" in cmd for cmd in calls)
+    assert any("plain unmount of the refused volume failed" in line for line in logs)
+
+
+def test_mount_fat_refusal_reports_a_volume_that_stays_mounted(tmp_path: Path) -> None:
+    """When neither unmount clears it, the error says it may still be mounted."""
+    from dislocker_ui.runner import RunnerError
+
+    mountpoint = tmp_path / "m"
+    mountpoint.mkdir()
+    mountpoint.chmod(0o755)
+    req = _fat_req(True)
+
+    def run(cmd: list[str], _log: object, **_kwargs: object) -> None:
+        if cmd[0] == "/sbin/mount_msdos":
+            raise RunnerError("mount_msdos: msdos filesystem is not available")
+
+    with (
+        patch("dislocker_ui.runner._run", side_effect=run),
+        patch("dislocker_ui.fat_mount._is_mounted", return_value=True),
+        pytest.raises(RunnerError, match="may still be mounted; unmount it manually"),
+    ):
+        mount_fat(
+            req,
+            "/dev/disk7",
+            mountpoint,
+            lambda _m: None,
+            kind="msdos",
+            uid=501,
+            gid=20,
+        )

@@ -57,14 +57,15 @@ def _run(
     cmd: list[str],
     log: LogFn,
     check: bool = True,
+    timeout: float = 120,
 ) -> subprocess.CompletedProcess[str]:
     """Run a subprocess, log argv, optionally raise RunnerError on failure."""
     log(" ".join(cmd))
     try:
         # nosemgrep: python.lang.security.audit.dangerous-subprocess-use-audit.dangerous-subprocess-use-audit -- argv list, no shell; executables come from trusted deps
-        proc = subprocess.run(cmd, check=False, capture_output=True, text=True, timeout=120)
+        proc = subprocess.run(cmd, check=False, capture_output=True, text=True, timeout=timeout)
     except subprocess.TimeoutExpired:
-        raise RunnerError(f"Command timed out after 120 seconds: {cmd[0]}") from None
+        raise RunnerError(f"Command timed out after {int(timeout)} seconds: {cmd[0]}") from None
     if proc.stdout.strip():
         log(proc.stdout.strip())
     if proc.returncode != 0:
@@ -76,24 +77,30 @@ def _run(
 
 
 def _run_with_fallback(
-    primary: list[str],
-    fallback: list[str],
+    commands: list[list[str]],
     log: LogFn,
+    *,
+    notice_before: dict[int, str] | None = None,
 ) -> list[str]:
-    """Try *primary*, then *fallback* on failure; return any error messages.
+    """Try each command in order; return the errors only if none succeed.
 
-    A fallback that succeeds clears the primary error (kept in the log);
-    only failures are returned.
+    A later success clears the earlier errors (they stay in the log), so only
+    a total failure returns messages. *notice_before* maps a command index to
+    a message logged immediately before that command runs.
     """
-    try:
-        _run(primary, log, check=True)
-    except RunnerError as exc:
-        log(f"Primary command failed ({exc}); trying fallback…")
+    errors: list[str] = []
+    last = len(commands) - 1
+    for index, cmd in enumerate(commands):
+        if notice_before and index in notice_before:
+            log(notice_before[index])
         try:
-            _run(fallback, log, check=True)
-        except RunnerError as exc2:
-            return [str(exc), str(exc2)]
-    return []
+            _run(cmd, log, check=True)
+            return []
+        except RunnerError as exc:
+            errors.append(str(exc))
+            if index < last:
+                log(f"{cmd[0]} failed ({exc}); trying next command…")
+    return errors
 
 
 def _mount_table() -> dict[str, str] | None:
@@ -159,7 +166,7 @@ def _unmount_ntfs(
     images: dict[str, str] | None = None,
     session_path: Path | None = None,
 ) -> list[str]:
-    """Unmount the decrypted volume mountpoint, forcing via diskutil if needed."""
+    """Unmount the decrypted volume mountpoint, escalating to a forced unmount."""
     table = _mount_table()
     if table is None:
         # Without the mount table the device at the mountpoint is unknown,
@@ -198,10 +205,28 @@ def _unmount_ntfs(
                 "not unmounting. " + manual_session_cleanup_hint(session_path)
             ]
     log(f"Unmounting volume at {session.ntfs_mount}…")
+    # Flush pending writes first: a volume written to just before unmounting
+    # (a FAT copy, for example) often still reports "Resource busy". A short
+    # timeout bounds a global sync on a machine with another wedged volume.
+    try:
+        _run(["/bin/sync"], log, check=False, timeout=10)
+    except RunnerError as exc:
+        # A hung or failing flush must not block the unmount escalation.
+        log(f"sync failed ({exc}); continuing with the unmount")
+    diskutil = deps.diskutil or "/usr/sbin/diskutil"
     errors = _run_with_fallback(
-        [deps.umount, session.ntfs_mount],
-        [deps.diskutil or "/usr/sbin/diskutil", "unmount", "force", session.ntfs_mount],
+        [
+            [deps.umount, session.ntfs_mount],
+            [diskutil, "unmount", session.ntfs_mount],
+            [diskutil, "unmount", "force", session.ntfs_mount],
+        ],
         log,
+        notice_before={
+            2: (
+                f"Warning: forcing the unmount of {session.ntfs_mount}; it stayed busy "
+                "through a plain unmount. Verify recently written files once remounted."
+            )
+        },
     )
     if errors:
         errors.append(
@@ -377,8 +402,10 @@ def _detach_raw_disk(
         log(f"image renumbered from {session.raw_disk} to {found}")
     log(f"Detaching {found}…")
     return _run_with_fallback(
-        [deps.hdiutil, "detach", found],
-        [deps.hdiutil, "detach", "-force", found],
+        [
+            [deps.hdiutil, "detach", found],
+            [deps.hdiutil, "detach", "-force", found],
+        ],
         log,
     )
 
