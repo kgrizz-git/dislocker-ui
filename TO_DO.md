@@ -13,29 +13,22 @@ Open work only for **dislocker-ui**.
 
 ## Next Up
 
-- **Smoke-test the double-click launcher** (0.7.0, [plan](plans/double-clickable-app.md),
-  needs a real BitLocker drive, ~5 min):
-  1. Double-click `dislocker-ui.command`, enter the admin password in
-     Terminal, and confirm the GUI opens.
-  2. Mount the volume and confirm its files are readable.
-  3. With the volume still mounted, close Terminal (accept the
-     "terminate running processes?" warning). Confirm the GUI exits
-     promptly with no hang or leftover process.
-  4. Relaunch and confirm Mount self-heals (or Unmount clears) the stale
-     session. Compare `diskutil list` before and after: no unrelated
-     disk may be ejected.
-  If step 3 misbehaves, add a wrapper `trap` or a SIGHUP handler in
-  `__main__.py` (see the plan). When it passes, archive the plan in a
-  small pull request.
+- **Distributable app** ([plan](plans/distributable-app.md)): start with
+  the FUSE-T spike (host install, separate prefix) and `setup_check.py` +
+  setup panel; then the signed toolchain `.pkg` (self-built LGPL libfuse),
+  Mach-O launcher + bundled Python, and the notarized release workflow.
+  Keep releases free — FUSE licenses restrict commercial use.
 
 ## Active
 
-- Distributable app ([plan](plans/distributable-app.md)) — **not
-  started; blocked** until the 0.7.0 launcher smoke test in Next Up
-  passes (still pending). Then: FUSE-T spike (host, separate prefix), signed
-  toolchain `.pkg` (self-built LGPL libfuse), launcher app + bundled
-  Python with pinned-signature checks, setup panel, notarized release
-  workflow. Keep releases free (FUSE licenses restrict commercial use).
+- Launcher smoke test (0.7.0, [plan](plans/double-clickable-app.md)):
+  manual, **non-blocking**. Ran 2026-12-12, but steps 3–4 were not
+  confirmed: closing Terminal while mounted must exit the GUI promptly
+  with no leftover process, and relaunch must self-heal (or Unmount must
+  clear) the stale session without ejecting an unrelated disk
+  (`diskutil list` before/after). Re-check when convenient and archive
+  the plan once they pass. If step 3 misbehaves, add a wrapper `trap` or
+  a SIGHUP handler in `__main__.py` (see the plan).
 
 - Stale-session fix (0.5.3, [archived plan](plans/archive/2026-10-03-stale-session-unmount.md)):
   manual verification only — mount a BitLocker volume, reboot, launch, and

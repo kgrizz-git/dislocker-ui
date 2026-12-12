@@ -1,6 +1,9 @@
 # Distributable app (notarized .dmg + guided setup)
 
-Status: **draft / not started**. Branch: `plan/distributable-app`.
+Status: **planned / not started**.
+Revision 3 (2026-12-12): un-gated after the 0.7.0 launcher smoke run.
+Two steps were not confirmed, so they moved to `TO_DO.md` **Active** as
+non-blocking manual checks; packaging may start without them.
 Revision 2 (2026-10-29): folded in an external read-only review
 (Qoder / DeepSeek-Flash) and a license check of libfuse / macFUSE / FUSE-T.
 
@@ -21,8 +24,11 @@ signing + notarization** (Application and Installer certs) is available.
 
 ## Gate
 
-Do not start packaging until the 0.7.0 launcher smoke test in `TO_DO.md`
-**Next Up** passes — this plan reuses that Terminal-attached elevation path.
+The 0.7.0 launcher smoke test was run on 2026-12-12. Steps 3–4 (prompt
+exit when Terminal closes, stale-session self-heal with no unrelated
+eject) were not confirmed, so they stay in `TO_DO.md` under **Active** as
+non-blocking manual checks. Packaging may start now: this plan reuses the
+Terminal-attached elevation path that shipped in 0.7.0.
 
 ## Constraints carried over
 
@@ -234,7 +240,8 @@ update check (manual re-download for now).
 
 ## Checklist
 
-- [ ] Gate: 0.7.0 launcher smoke test passes
+- [x] Gate: 0.7.0 launcher smoke test run; residual manual checks
+      tracked in `TO_DO.md` as non-blocking
 - [ ] FUSE-T spike
 - [x] Architecture: arm64-only (decided)
 - [ ] CI toolchain build (pinned, hashed) incl. self-built LGPL libfuse

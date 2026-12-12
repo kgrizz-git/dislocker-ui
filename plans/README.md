@@ -32,4 +32,4 @@ Tracked implementation plans for **dislocker-ui**.
   pending).
 - [`distributable-app.md`](distributable-app.md) — notarized `.dmg`
   with Terminal-handoff launcher, guided dependency setup, FUSE-T spike,
-  release workflow (draft).
+  release workflow (planned; un-gated 2026-12-12).
