@@ -285,6 +285,7 @@ def test_mount_fat_falls_back_to_diskutil_when_kext_missing(tmp_path: Path) -> N
     mountpoint = tmp_path / "mnt"
     mountpoint.mkdir()
     mountpoint.chmod(0o700)
+    req = _fat_req(True)
     errors = [RunnerError("mount_msdos: msdos filesystem is not available"), None]
 
     def run(cmd: list[str], _log: object) -> None:
@@ -294,7 +295,7 @@ def test_mount_fat_falls_back_to_diskutil_when_kext_missing(tmp_path: Path) -> N
 
     with patch("dislocker_ui.runner._run", side_effect=run) as mock:
         mount_fat(
-            _fat_req(True),
+            req,
             "/dev/disk7",
             mountpoint,
             lambda _m: None,
@@ -373,6 +374,7 @@ def test_mount_fat_diskutil_fallback_accepts_owner_only(tmp_path: Path, mode: in
     mountpoint = tmp_path / "m"
     mountpoint.mkdir()
     mountpoint.chmod(mode)
+    req = _fat_req(True)
     errors = [RunnerError("mount_msdos: msdos filesystem is not available"), None]
 
     def run(_cmd: list[str], _log: object) -> None:
@@ -382,7 +384,7 @@ def test_mount_fat_diskutil_fallback_accepts_owner_only(tmp_path: Path, mode: in
 
     with patch("dislocker_ui.runner._run", side_effect=run):
         mount_fat(
-            _fat_req(True),
+            req,
             "/dev/disk7",
             mountpoint,
             lambda _m: None,
@@ -400,6 +402,7 @@ def test_mount_fat_diskutil_fallback_rejects_shared_access(tmp_path: Path) -> No
     mountpoint.mkdir()
     mountpoint.chmod(0o755)
     calls: list[list[str]] = []
+    req = _fat_req(True)
 
     def run(cmd: list[str], _log: object, **_kwargs: object) -> None:
         calls.append(list(cmd))
@@ -413,7 +416,7 @@ def test_mount_fat_diskutil_fallback_rejects_shared_access(tmp_path: Path) -> No
         pytest.raises(RunnerError, match="refused and unmounted"),
     ):
         mount_fat(
-            _fat_req(True),
+            req,
             "/dev/disk7",
             mountpoint,
             lambda _m: None,
@@ -435,6 +438,7 @@ def test_mount_fat_refusal_skips_force_when_plain_unmount_works(tmp_path: Path) 
     mountpoint.mkdir()
     mountpoint.chmod(0o755)
     calls: list[list[str]] = []
+    req = _fat_req(True)
 
     def run(cmd: list[str], _log: object, **_kwargs: object) -> None:
         calls.append(list(cmd))
@@ -447,7 +451,7 @@ def test_mount_fat_refusal_skips_force_when_plain_unmount_works(tmp_path: Path) 
         pytest.raises(RunnerError, match="refused and unmounted"),
     ):
         mount_fat(
-            _fat_req(True),
+            req,
             "/dev/disk7",
             mountpoint,
             lambda _m: None,
@@ -466,6 +470,7 @@ def test_mount_fat_refusal_reports_a_volume_that_stays_mounted(tmp_path: Path) -
     mountpoint = tmp_path / "m"
     mountpoint.mkdir()
     mountpoint.chmod(0o755)
+    req = _fat_req(True)
 
     def run(cmd: list[str], _log: object, **_kwargs: object) -> None:
         if cmd[0] == "/sbin/mount_msdos":
@@ -477,7 +482,7 @@ def test_mount_fat_refusal_reports_a_volume_that_stays_mounted(tmp_path: Path) -
         pytest.raises(RunnerError, match="may still be mounted; unmount it manually"),
     ):
         mount_fat(
-            _fat_req(True),
+            req,
             "/dev/disk7",
             mountpoint,
             lambda _m: None,

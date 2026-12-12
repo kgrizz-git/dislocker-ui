@@ -627,39 +627,46 @@ def _best_effort_cleanup(
     session_path: Path | None = None,
 ) -> None:
     """Attempt to undo partial mount state after a failure."""
-    mounted = ntfs_mount.exists() and _is_mounted(str(ntfs_mount))
-    if ntfs_mount.exists():
-        result = subprocess.run(["/sbin/umount", str(ntfs_mount)], check=False, capture_output=True)
-        if result.returncode != 0:
-            mounted = _is_mounted(str(ntfs_mount))
-            if mounted:
-                log(
-                    f"WARNING: {ntfs_mount} may still be mounted; the cleanup umount failed. "
-                    "Unmount it manually (diskutil unmount) and check its contents."
-                )
-        else:
-            mounted = False
-    if mounted:
+    if _cleanup_volume(ntfs_mount, log):
         # Never detach the image or the FUSE layer under a live volume.
         log(f"Cleanup left {ntfs_mount} and its backing image in place; unmount it manually")
         return
     if raw_disk:
-        images = _attached_disk_images(HDIUTIL)
-        expected = _expected_image_path(str(fuse_mount), "dislocker-file")
-        actual = images.get(raw_disk) if images is not None else None
-        if actual is not None and _normalized_hdiutil_image_path(actual) == expected:
-            subprocess.run(
-                [HDIUTIL, "detach", "-force", raw_disk],
-                check=False,
-                capture_output=True,
-            )
-        else:
-            log(f"raw disk {raw_disk} not verified as our image; left attached — detach manually")
+        _detach_attached_image(raw_disk, fuse_mount, log)
     if fuse_mount.exists():
         subprocess.run(["/sbin/umount", str(fuse_mount)], check=False, capture_output=True)
         shutil.rmtree(fuse_mount, ignore_errors=True)
     clear_session(session_path)
     log("Partial cleanup done")
+
+
+def _cleanup_volume(ntfs_mount: Path, log: LogFn) -> bool:
+    """Unmount the failed volume; return True when it is still mounted."""
+    if not ntfs_mount.exists():
+        return False
+    result = subprocess.run(["/sbin/umount", str(ntfs_mount)], check=False, capture_output=True)
+    if result.returncode == 0 or not _is_mounted(str(ntfs_mount)):
+        return False
+    log(
+        f"WARNING: {ntfs_mount} may still be mounted; the cleanup umount failed. "
+        "Unmount it manually (diskutil unmount) and check its contents."
+    )
+    return True
+
+
+def _detach_attached_image(raw_disk: str, fuse_mount: Path, log: LogFn) -> None:
+    """Detach *raw_disk* only when it still backs our dislocker-file image."""
+    images = _attached_disk_images(HDIUTIL)
+    expected = _expected_image_path(str(fuse_mount), "dislocker-file")
+    actual = images.get(raw_disk) if images is not None else None
+    if actual is not None and _normalized_hdiutil_image_path(actual) == expected:
+        subprocess.run(
+            [HDIUTIL, "detach", "-force", raw_disk],
+            check=False,
+            capture_output=True,
+        )
+    else:
+        log(f"raw disk {raw_disk} not verified as our image; left attached — detach manually")
 
 
 def _validate_volume_label(label: str) -> None:
