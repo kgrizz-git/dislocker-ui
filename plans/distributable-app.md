@@ -1,6 +1,10 @@
 # Distributable app (notarized .dmg + guided setup)
 
 Status: **planned / not started**.
+Revision 5 (2026-12-12): single `current` symlink for atomic tool
+switches; setup reports tool provenance and verifies the generation
+manifest; first-run bootstrap opens the embedded pkg before the helper
+exists; elevation is a single `sudo`.
 Revision 4 (2026-12-12): triaged the CodeRabbit, Greptile, and Sourcery
 reviews. Added root staging for the TOCTOU class, pkg notarization and
 stapling, a versioned toolchain generation with collision checks, shared
@@ -119,12 +123,15 @@ download path. Both must produce the same generation layout.
 
 ### Toolchain layout and install safety
 
-- **Versioned generation.** The payload lands in
+- **Versioned generation with one switch point.** The payload lands in
   `/opt/local/lib/dislocker-ui/<version>/` with the binaries, dylibs, and
-  a `manifest.sha256` written last. `/opt/local/sbin` holds the
-  `dislocker-fuse` and `ntfs-3g` symlinks; the postinstall repoints them
-  atomically only after the new manifest is complete, so an interrupted
-  install leaves the previous generation live.
+  a `manifest.sha256` (every file plus its SHA-256) written last.
+  `/opt/local/lib/dislocker-ui/current` is a root-owned symlink to one
+  complete generation, and the permanent `/opt/local/sbin` symlinks
+  (`dislocker-fuse`, `ntfs-3g`) point through it, for example
+  `../lib/dislocker-ui/current/bin/dislocker-fuse`. The postinstall
+  verifies the new generation, then renames a freshly created link over
+  `current`; one atomic switch moves every tool and dylib together.
 - **Collision policy.** The preinstall script refuses, naming the path,
   when a payload target exists and is not owned by this package's
   receipt; it never overwrites MacPorts or Homebrew files. The
@@ -164,12 +171,19 @@ download path. Both must produce the same generation layout.
   `.command` runs `sudo /opt/local/sbin/dislocker-ui-launch <app>`, so
   root executes only root-owned code before the staged copy exists. This
   is the same pattern as `checkout_seal.py` for source checkouts.
+- **First run without the helper:** if the helper is absent, the
+  `.command` does not `sudo`. It runs `open` on the embedded pkg
+  (Installer.app asks for admin), prints "install the toolchain, then
+  relaunch", and exits. The safe-elevation helper therefore never has to
+  bootstrap itself.
 - **Sanitized root environment**, mirroring `run.sh` / `elevate.py`:
-  `sudo -- /usr/bin/env -i PATH=/usr/bin:/bin:/usr/sbin:/sbin HOME=…
+  the already-root helper execs
+  `/usr/bin/env -i PATH=/usr/bin:/bin:/usr/sbin:/sbin HOME=…
   SUDO_UID=… SUDO_GID=… <stage>/python3 -I -B -m dislocker_ui`
-  (`-I` isolated: ignores `PYTHON*` env and user site; `-B` no
-  `__pycache__` writes, which would also break the signature). No
-  `DYLD_*` passes through (`env -i`; hardened runtime also strips them).
+  directly — one `sudo`, no nested elevation. `-I` isolates (ignores
+  `PYTHON*` env and user site); `-B` writes no `__pycache__`, which would
+  also break the signature. No `DYLD_*` passes through (`env -i`;
+  hardened runtime also strips them).
   Because `-I` ignores `PYTHONPATH`, the build must **install
   `dislocker_ui` into the bundled interpreter's `site-packages`**
   (`<bundle>/python3 -m pip install --no-deps --no-compile .` at build
@@ -199,12 +213,19 @@ New non-GUI module `setup_check.py` returns ordered steps with status;
    steps (System Settings → Privacy & Security; Recovery reduced-security
    on Apple Silicon). Never auto-download.
 2. **Toolchain pkg** — call `deps.discover_privileged_deps()` itself (same
-   `/usr/local/sbin` then `/opt/local/sbin` order and root-owned policy),
-   report the path actually selected, and require the active generation
-   manifest to be complete. If missing, offer "Install toolchain", which
-   opens the pkg embedded at
-   `Contents/Resources/Dislocker UI Tools.pkg`; if the embedded copy is
-   absent, fall back to a file picker (and link the download page).
+   `/usr/local/sbin` then `/opt/local/sbin` order and root-owned policy)
+   and report the selected path plus provenance:
+   - if it resolves through `/opt/local/lib/dislocker-ui/current`, verify
+     every file in that generation against `manifest.sha256` and report
+     "managed by this installer" only when all hashes match;
+   - if it is a root-owned tool outside our generation (for example
+     `/usr/local/sbin`), report "trusted, not managed by this installer",
+     allow mounting, and offer the pkg without claiming our generation is
+     active;
+   - if missing, or the selected generation fails its manifest check,
+     offer "Install toolchain", which opens the pkg embedded at
+     `Contents/Resources/Dislocker UI Tools.pkg`; if the embedded copy is
+     absent, fall back to a file picker (and link the download page).
 3. **Advisory detection** — also look in `/opt/homebrew/bin`,
    `/usr/local/bin`, and `/opt/local/bin`, and report "installed but not
    trusted (not root-owned in a trusted path)" distinctly from "not
@@ -305,9 +326,10 @@ update check (manual re-download for now).
 - [ ] FUSE-T spike
 - [x] Architecture: arm64-only (decided)
 - [ ] CI toolchain build (pinned, hashed) incl. self-built LGPL libfuse
-- [ ] Toolchain layout: versioned generation, manifest, collision policy,
-      manifest-based uninstaller
-- [ ] Root-owned launch helper + root staging copy (TOCTOU seal)
+- [ ] Toolchain layout: versioned generation, one `current` switch,
+      manifest, collision policy, manifest-based uninstaller
+- [ ] Root-owned launch helper + root staging copy (TOCTOU seal);
+      first-run pkg bootstrap
 - [ ] Signed + notarized toolchain `.pkg` and uninstaller
 - [ ] Notarize/staple the pkg itself, then the dmg
 - [ ] `scripts/build-app.sh`: Mach-O launcher, bundled `.command`, PBS
