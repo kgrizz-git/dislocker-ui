@@ -82,8 +82,11 @@ Release artifact: one notarized `.dmg` containing
    notarized; installs prebuilt, root-owned `dislocker-fuse`, `ntfs-3g`,
    and the self-built LGPL libfuse into `/opt/local/sbin` + `/opt/local/lib`
    (paths the root GUI already trusts). Built in CI from pinned commits
-   with SHA-256-verified sources, mirroring `install-root-deps.sh` build
-   flags (`-DFUSE_DARWIN_ENABLE_EXTENSIONS=0`, fuse3, mbedtls@3 static).
+   with SHA-256-verified sources, reusing the installer's
+   `-DFUSE_DARWIN_ENABLE_EXTENSIONS=0` and fuse3 settings. Unlike the
+   source-checkout installer, which links Homebrew `mbedtls@3` and
+   vendors the dylib, build mbedtls@3 statically from the official
+   source tarball.
 3. `LICENSES/` + `SOURCE.txt`: license texts and attribution for every
    shipped component, and source-offer URLs for every GPL/LGPL binary
    (tagged source tarballs attached to the release). **mbedtls@3** is
@@ -217,11 +220,13 @@ runner (`macos-15`, Apple Silicon; pin the label, don't use
 3. Build toolchain into a staging root; build `.pkg` (`pkgbuild` /
    `productbuild`), sign with Developer ID Installer.
 4. Assemble `.app` (`scripts/build-app.sh`); CI smoke with the bundled
-   interpreter: `python3 -I -c "import tkinter as t; r = t.Tk();
+   interpreter, set explicitly and verified to exist first
+   (`BUNDLED_PYTHON="$app/Contents/Resources/python/bin/python3"`):
+   `"$BUNDLED_PYTHON" -I -c "import tkinter as t; r = t.Tk();
    r.destroy()"` (loads Tk, not just Tcl; GitHub macOS runners have a
-   window server session), `python3 -I -c "import dislocker_ui"`
-   (packaged module resolves from site-packages), and `otool -L` shows
-   no system Tk/Python.
+   window server session), `"$BUNDLED_PYTHON" -I -c "import
+   dislocker_ui"` (packaged module resolves from site-packages), and
+   `otool -L` shows no system Tk/Python.
 5. Temporary keychain: create, import cert, `set-key-partition-list`,
    delete at end. Sign all Mach-O inside-out with
    `--options runtime --timestamp`, then the bundle.
