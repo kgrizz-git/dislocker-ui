@@ -1,6 +1,10 @@
 # Distributable app (notarized .dmg + guided setup)
 
 Status: **planned / not started**.
+Revision 4 (2026-12-12): triaged the CodeRabbit, Greptile, and Sourcery
+reviews. Added root staging for the TOCTOU class, pkg notarization and
+stapling, a versioned toolchain generation with collision checks, shared
+dependency discovery for setup, embedded installer, and version metadata.
 Revision 3 (2026-12-12): un-gated after the 0.7.0 launcher smoke run.
 Two steps were not confirmed, so they moved to `TO_DO.md` **Active** as
 non-blocking manual checks; packaging may start without them.
@@ -42,7 +46,10 @@ Terminal-attached elevation path that shipped in 0.7.0.
   `brew install`.
 - Do not vendor dislocker **sources** into this repo (AGENTS.md). Building
   and shipping dislocker / ntfs-3g **binaries** (GPL) with a source offer
-  is allowed and is a separate release artifact.
+  is allowed and is a separate release artifact. The pkg installs
+  unmodified upstream binaries; the app never links or vendors them, so
+  AGENTS.md's "ntfs-3g stays a separate dependency" and "no bundling
+  inside this repo" still hold.
 - Runtime stays stdlib-only Python.
 
 ## Licensing findings (2026-10-29, not legal advice)
@@ -78,14 +85,21 @@ Consequences:
 Release artifact: one notarized `.dmg` containing
 
 1. **`Dislocker UI.app`** — thin launcher + bundled Python (option A1).
-2. **`Dislocker UI Tools.pkg`** — signed (Developer ID Installer) and
-   notarized; installs prebuilt, root-owned `dislocker-fuse`, `ntfs-3g`,
-   and the self-built LGPL libfuse into `/opt/local/sbin` + `/opt/local/lib`
-   (paths the root GUI already trusts). Built in CI from pinned commits
-   with SHA-256-verified sources, reusing the installer's
-   `-DFUSE_DARWIN_ENABLE_EXTENSIONS=0` and fuse3 settings. Unlike the
-   source-checkout installer, which links Homebrew `mbedtls@3` and
-   vendors the dylib, build mbedtls@3 statically from the official
+   Its `Contents/Resources/` also carries the stapled toolchain pkg (see
+   below), so guided setup still has an installer after the app is dragged
+   to Applications and the image is ejected.
+2. **`Dislocker UI Tools.pkg`** — signed (Developer ID Installer),
+   notarized, and stapled; installs prebuilt, root-owned
+   `dislocker-fuse`, `ntfs-3g`, and the self-built LGPL libfuse. The
+   binaries appear in `/opt/local/sbin` (the default prefix) as
+   root-owned symlinks into a versioned generation under
+   `/opt/local/lib/dislocker-ui/<version>/`; every path stays inside the
+   root GUI's trusted roots (`discover_privileged_deps`, which checks
+   `/usr/local/sbin` first). Built in CI
+   from pinned commits with SHA-256-verified sources, reusing the
+   installer's `-DFUSE_DARWIN_ENABLE_EXTENSIONS=0` and fuse3 settings.
+   Unlike the source-checkout installer, which links Homebrew `mbedtls@3`
+   and vendors the dylib, build mbedtls@3 statically from the official
    source tarball.
 3. `LICENSES/` + `SOURCE.txt`: license texts and attribution for every
    shipped component, and source-offer URLs for every GPL/LGPL binary
@@ -95,16 +109,38 @@ Release artifact: one notarized `.dmg` containing
    GPL-2.0-or-later option, matching the GPL toolchain, with its
    copyright notice and a source-offer entry for the exact mbedtls
    version used.
-4. Uninstaller script for the pkg payload (pkgutil receipts + file list).
+4. Uninstaller script for the pkg payload: pkgutil receipt + generation
+   manifest; removes only files whose SHA-256 matches and symlinks that
+   point into its generation, and leaves foreign files in shared paths
+   alone.
 
 `install-root-deps.sh` stays for source-checkout users; the pkg is the
-download path. Both must produce the same layout.
+download path. Both must produce the same generation layout.
+
+### Toolchain layout and install safety
+
+- **Versioned generation.** The payload lands in
+  `/opt/local/lib/dislocker-ui/<version>/` with the binaries, dylibs, and
+  a `manifest.sha256` written last. `/opt/local/sbin` holds the
+  `dislocker-fuse` and `ntfs-3g` symlinks; the postinstall repoints them
+  atomically only after the new manifest is complete, so an interrupted
+  install leaves the previous generation live.
+- **Collision policy.** The preinstall script refuses, naming the path,
+  when a payload target exists and is not owned by this package's
+  receipt; it never overwrites MacPorts or Homebrew files. The
+  uninstaller removes only manifest-matching files and our generation
+  directory, and leaves everything else. Install and uninstall take a
+  lock.
+- **Why a generation:** shared `/opt/local` is MacPorts' prefix, and the
+  source-checkout installer writes to the same paths. Generation +
+  manifest keeps the package atomic, uninstallable without collateral
+  damage, and distinguishable from an `install-root-deps.sh` install.
 
 ### A. App packaging options
 
 | Option | How | Pros | Cons |
 |--------|-----|------|------|
-| **A1. Thin launcher .app + bundled Python** (recommended) | `Contents/MacOS/launcher` (prefer a tiny signed Mach-O; shell script only if spike shows Gatekeeper accepts it) runs `open -a Terminal` on a bundled `.command`, which verifies the bundle then `sudo`s the bundled interpreter. Python from python-build-standalone (PBS) in `Contents/Resources/python`. | No system Python/CLT; no py2app; proven elevation path | ~40–60 MB; sign every Mach-O; track PBS for CVEs |
+| **A1. Thin launcher .app + bundled Python** (recommended) | `Contents/MacOS/launcher` (prefer a tiny signed Mach-O; shell script only if spike shows Gatekeeper accepts it) runs `open -a Terminal` on a bundled `.command`. The `.command` invokes the root-owned launcher helper via `sudo`; the helper verifies the bundle, stages a root-owned copy, re-verifies, and execs the bundled interpreter. Python from python-build-standalone (PBS) in `Contents/Resources/python`. | No system Python/CLT; no py2app; proven elevation path; no user-owned bundle runs as root | ~40–60 MB; sign every Mach-O; track PBS for CVEs |
 | A2. Launcher .app, system Python | Uses `/usr/bin/python3` | Tiny | CLT stub on clean Macs; old Apple Tk |
 | A3. py2app / PyInstaller | Frozen app | Familiar | Previously rejected (Tk fragility); still needs Terminal handoff |
 
@@ -116,15 +152,21 @@ download path. Both must produce the same layout.
   generic and certificate leaf[subject.OU] = "<TEAMID>"'`), plus
   `spctl -a -t exec`. A bare `codesign --verify` accepts any signer.
   Avoid `--deep`; sign inside-out.
-- **Ownership:** a Finder-dragged app is owned by the user, so a
-  "refuse if user-writable" gate would always fail. Decision: rely on the
-  pinned signature check (tampering breaks the seal) and refuse if the
-  bundle path or any parent is writable by someone other than root or the
-  invoking user. Document the residual TOCTOU window (same class as
-  today's repo checkout); re-verify as root immediately before import.
+- **Ownership and root staging:** a Finder-dragged app is owned by the
+  user, so a "refuse if user-writable" gate would always fail. Decision:
+  verify the pinned signature, then (as root) copy the bundle to a
+  root-owned staging directory (`mktemp -d`, mode 0700), re-verify the
+  pinned signature and a SHA-256 tree manifest on the copy, and execute
+  and import only from that copy. A swap during the copy fails the second
+  verification, so a user-writable bundle never runs as root.
+- **Root-owned launcher helper:** the toolchain pkg installs
+  `/opt/local/sbin/dislocker-ui-launch` (root-owned, signed). The bundled
+  `.command` runs `sudo /opt/local/sbin/dislocker-ui-launch <app>`, so
+  root executes only root-owned code before the staged copy exists. This
+  is the same pattern as `checkout_seal.py` for source checkouts.
 - **Sanitized root environment**, mirroring `run.sh` / `elevate.py`:
   `sudo -- /usr/bin/env -i PATH=/usr/bin:/bin:/usr/sbin:/sbin HOME=…
-  SUDO_UID=… SUDO_GID=… <bundle>/python3 -I -B -m dislocker_ui`
+  SUDO_UID=… SUDO_GID=… <stage>/python3 -I -B -m dislocker_ui`
   (`-I` isolated: ignores `PYTHON*` env and user site; `-B` no
   `__pycache__` writes, which would also break the signature). No
   `DYLD_*` passes through (`env -i`; hardened runtime also strips them).
@@ -156,12 +198,19 @@ New non-GUI module `setup_check.py` returns ordered steps with status;
    spike passes). Open the official download page; show the kext approval
    steps (System Settings → Privacy & Security; Recovery reduced-security
    on Apple Silicon). Never auto-download.
-2. **Toolchain pkg** — detect root-owned tools in `/opt/local/sbin`.
-   If missing, offer "Open installer" for the bundled `.pkg`.
+2. **Toolchain pkg** — call `deps.discover_privileged_deps()` itself (same
+   `/usr/local/sbin` then `/opt/local/sbin` order and root-owned policy),
+   report the path actually selected, and require the active generation
+   manifest to be complete. If missing, offer "Install toolchain", which
+   opens the pkg embedded at
+   `Contents/Resources/Dislocker UI Tools.pkg`; if the embedded copy is
+   absent, fall back to a file picker (and link the download page).
 3. **Advisory detection** — also look in `/opt/homebrew/bin`,
-   `/usr/local/bin` and report "installed but not trusted (not root-owned
-   in a trusted path)" distinctly from "not installed".
-4. **ntfs-3g** — required for NTFS mounts (included in the pkg).
+   `/usr/local/bin`, and `/opt/local/bin`, and report "installed but not
+   trusted (not root-owned in a trusted path)" distinctly from "not
+   installed". An advisory path never satisfies a required step.
+4. **ntfs-3g** — required for NTFS mounts; part of the same trusted
+   discovery (the pkg installs it).
 5. **Recheck**; proceed when required deps are present.
 
 ### C. (Deferred) SMAppService privileged helper
@@ -209,7 +258,8 @@ runner (`macos-15`, Apple Silicon; pin the label, don't use
 `macos-latest`, and don't use `-intel`/`-large` labels which are x86_64):
 
 0. Assert `[ "$(uname -m)" = arm64 ]`; fail the job otherwise, before
-   checks or builds run.
+   checks or builds run. Create the temporary keychain (import both
+   certs, `set-key-partition-list`), delete it at the end.
 1. Run existing checks.
 2. Fetch PBS + dislocker + ntfs-3g + libfuse + **mbedtls@3** sources at
    pinned versions; verify SHA-256 (supply chain). mbedtls comes from
@@ -217,23 +267,28 @@ runner (`macos-15`, Apple Silicon; pin the label, don't use
    its version + SHA-256 recorded next to the others in a
    `scripts/deps.lock`-style manifest; CMake/pkg-config may come from
    the runner image (build-time only, not shipped).
-3. Build toolchain into a staging root; build `.pkg` (`pkgbuild` /
-   `productbuild`), sign with Developer ID Installer.
-4. Assemble `.app` (`scripts/build-app.sh`); CI smoke with the bundled
-   interpreter, set explicitly and verified to exist first
-   (`BUNDLED_PYTHON="$app/Contents/Resources/python/bin/python3"`):
+3. Build the toolchain into a staging root; sign every Mach-O inside-out
+   (`--options runtime --timestamp`) **before packaging**; build the
+   generation layout and `.pkg` (`pkgbuild` / `productbuild`) from that
+   signed stage; sign the pkg with Developer ID Installer.
+4. Notarize the `.pkg` (`xcrun notarytool submit --wait`), then
+   `xcrun stapler staple` and `stapler validate` it. Gatekeeper assesses
+   the installer itself, so the dmg's ticket is not enough.
+5. Assemble `.app` (`scripts/build-app.sh`): install `dislocker_ui` into
+   the bundled interpreter's site-packages, write `VERSION` where
+   `_read_version()` expects it (or switch that reader to distribution
+   metadata), embed the stapled pkg in `Contents/Resources/`, then smoke
+   with the bundled interpreter: define `BUNDLED_PYTHON` as
+   `$app/Contents/Resources/python/bin/python3`, verify it exists, then
    `"$BUNDLED_PYTHON" -I -c "import tkinter as t; r = t.Tk();
    r.destroy()"` (loads Tk, not just Tcl; GitHub macOS runners have a
    window server session), `"$BUNDLED_PYTHON" -I -c "import
-   dislocker_ui"` (packaged module resolves from site-packages), and
-   `otool -L` shows no system Tk/Python.
-5. Temporary keychain: create, import cert, `set-key-partition-list`,
-   delete at end. Sign all Mach-O inside-out with
-   `--options runtime --timestamp`, then the bundle.
-6. `hdiutil` dmg (app + pkg + licenses + uninstaller), sign it.
-7. `xcrun notarytool submit --wait` (App Store Connect API key),
-   `xcrun stapler staple`, then `stapler validate` + `spctl -a -vv`.
-8. Upload to a GitHub Release with the `CHANGELOG.md` section, source
+   dislocker_ui"`, a check that `dislocker_ui.__version__` matches
+   `VERSION` (not `0.0.0`), and `otool -L` shows no system Tk/Python.
+   Sign the Mach-O and the bundle.
+6. `hdiutil` dmg (app + pkg + licenses + uninstaller), sign it; notarize,
+   `stapler staple`, `stapler validate`, then `spctl -a -vv`.
+7. Upload to a GitHub Release with the `CHANGELOG.md` section, source
    tarballs, and SHA-256 sums.
 
 Secrets (GitHub Actions, names TBD): Developer ID Application cert and
@@ -250,11 +305,17 @@ update check (manual re-download for now).
 - [ ] FUSE-T spike
 - [x] Architecture: arm64-only (decided)
 - [ ] CI toolchain build (pinned, hashed) incl. self-built LGPL libfuse
+- [ ] Toolchain layout: versioned generation, manifest, collision policy,
+      manifest-based uninstaller
+- [ ] Root-owned launch helper + root staging copy (TOCTOU seal)
 - [ ] Signed + notarized toolchain `.pkg` and uninstaller
+- [ ] Notarize/staple the pkg itself, then the dmg
 - [ ] `scripts/build-app.sh`: Mach-O launcher, bundled `.command`, PBS
 - [ ] Pinned-signature + env sanitization + translocation checks;
       security review
-- [ ] `setup_check.py` + tests; setup panel in `gui.py`; help text
+- [ ] `setup_check.py` + tests; setup panel in `gui.py`; help text;
+      app embeds the stapled pkg
+- [ ] Bundle `VERSION`/metadata; smoke asserts `__version__`
 - [ ] LICENSES / third-party notices / source offer in dmg + release
 - [ ] Local signing + notarization dry run
 - [ ] `release.yml` workflow + secrets
@@ -263,8 +324,13 @@ update check (manual re-download for now).
 
 ## Risks
 
-- Root-run bundled interpreter: tampering mitigated by pinned signature
-  check; residual TOCTOU documented.
+- Root-run bundled interpreter: mitigated by the root-owned launcher and
+  a re-verified root staging copy; the residual risk is signing-key
+  compromise, not a user-writable bundle swap.
+- Shared `/opt/local` prefix: preinstall refuses foreign files and the
+  uninstaller skips them, but a MacPorts upgrade can still replace our
+  symlinks; setup detects a missing/mismatched generation and offers the
+  pkg again.
 - macFUSE approval remains a hard UX step if FUSE-T fails.
 - License drift: re-check macFUSE / FUSE-T terms each release; do not
   charge without written permission.
