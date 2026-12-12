@@ -463,6 +463,36 @@ def test_mount_fat_refusal_skips_force_when_plain_unmount_works(tmp_path: Path) 
     assert not any("force" in cmd for cmd in calls)
 
 
+def test_mount_fat_refusal_rechecks_state_after_a_failed_unmount(tmp_path: Path) -> None:
+    """A timed-out unmount is followed by a mount-table check, not a blind force."""
+    from dislocker_ui.runner import RunnerError
+
+    mountpoint = tmp_path / "m"
+    mountpoint.mkdir()
+    mountpoint.chmod(0o755)
+    calls: list[list[str]] = []
+    logs: list[str] = []
+    req = _fat_req(True)
+
+    def run(cmd: list[str], _log: object, **_kwargs: object) -> None:
+        calls.append(list(cmd))
+        if cmd[0] == "/sbin/mount_msdos":
+            raise RunnerError("mount_msdos: msdos filesystem is not available")
+        if cmd[1:2] == ["mount"]:
+            return
+        raise RunnerError("Command timed out after 10 seconds: /usr/sbin/diskutil")
+
+    with (
+        patch("dislocker_ui.runner._run", side_effect=run),
+        # The unmount call hung, but the volume is gone: no forced retry.
+        patch("dislocker_ui.fat_mount._is_mounted", return_value=False),
+        pytest.raises(RunnerError, match="refused and unmounted"),
+    ):
+        mount_fat(req, "/dev/disk7", mountpoint, logs.append, kind="msdos", uid=501, gid=20)
+    assert not any("force" in cmd for cmd in calls)
+    assert any("plain unmount of the refused volume failed" in line for line in logs)
+
+
 def test_mount_fat_refusal_reports_a_volume_that_stays_mounted(tmp_path: Path) -> None:
     """When neither unmount clears it, the error says it may still be mounted."""
     from dislocker_ui.runner import RunnerError

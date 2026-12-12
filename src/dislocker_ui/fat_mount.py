@@ -114,20 +114,19 @@ def _require_owner_only(mountpoint: Path, log: LogFn) -> None:
         raise RunnerError(f"Could not check access on {mountpoint}: {exc}") from exc
     if not mode & 0o077:
         return
-    still_mounted = True
     try:
         _run([_DISKUTIL, "unmount", str(mountpoint)], log, check=False, timeout=10)
     except RunnerError as exc:
         log(f"Warning: plain unmount of the refused volume failed ({exc})")
-    else:
-        still_mounted = _is_mounted(str(mountpoint))
+    # Re-check after every attempt, including a timeout: the command may have
+    # completed before it hung, so its failure alone does not mean still mounted.
+    still_mounted = _is_mounted(str(mountpoint))
     if still_mounted:
         try:
             _run([_DISKUTIL, "unmount", "force", str(mountpoint)], log, check=False, timeout=10)
         except RunnerError as exc:
             log(f"Warning: forced unmount of the refused volume failed ({exc})")
-        else:
-            still_mounted = _is_mounted(str(mountpoint))
+        still_mounted = _is_mounted(str(mountpoint))
     outcome = (
         "may still be mounted; unmount it manually" if still_mounted else "refused and unmounted"
     )
