@@ -1,6 +1,9 @@
 # Distributable app (notarized .dmg + guided setup)
 
 Status: **planned / not started**.
+Revision 9 (2026-12-13): Installer opens a root-owned, user-readable copy
+of the verified pkg (never the user-writable bundle); the copy is kept
+until Installer consumes it and pruned later.
 Revision 8 (2026-12-13): CodeRabbit re-review. TO_DO lists the plan's
 open queue; Installer launch uses the original readable bundle path and
 has a non-helper fallback; the helper passes that path into the GUI env.
@@ -216,7 +219,7 @@ layout (tracked in the checklist).
 - **Sanitized root environment**, mirroring `run.sh` / `elevate.py`:
   the already-root helper execs
   `/usr/bin/env -i PATH=/usr/bin:/bin:/usr/sbin:/sbin HOME=…
-  SUDO_UID=… SUDO_GID=… APP_BUNDLE=<original app path>
+  SUDO_UID=… SUDO_GID=… APP_INSTALLER=<verified pkg copy>
   <stage>/python3 -I -B -m dislocker_ui`
   directly — one `sudo`, no nested elevation. `-I` isolates (ignores
   `PYTHON*` env and user site); `-B` writes no `__pycache__`, which would
@@ -261,19 +264,21 @@ New non-GUI module `setup_check.py` returns ordered steps with status;
      allow mounting, and offer the pkg without claiming our generation is
      active;
    - if missing, or the selected generation fails its manifest check,
-     offer "Install toolchain". The root GUI must not call `open` itself:
-     it runs `launchctl asuser "$SUDO_UID" sudo -u "#$SUDO_UID"` with
-     `open -a Installer "<pkg>"`, where `<pkg>` is the **original** app
-     bundle's `Contents/Resources/Dislocker UI Tools.pkg`, not the
-     root-owned staged copy; the invoking user owns or can read the
-     original bundle. Verify the original pkg's SHA-256 matches the
-     staged canonical copy first. `launchctl asuser` enters the user's
-     GUI session as root, and the nested `sudo -u` from uid 0 needs no
-     password or TTY, so Installer runs as the invoking user. If that
-     fails, or the embedded copy is absent, print the pkg path (with a
-     copy-path action) and the release download URL, and tell the user to
-     double-click the pkg in Finder; do not send them through the same
-     helper relaunch again.
+     offer "Install toolchain". The root GUI must not call `open` itself
+     and must not open the user-writable app bundle. The helper
+     materializes the **verified** embedded pkg as a root-owned,
+     user-readable copy: `mktemp -d` under `/private/var/tmp` with a
+     `dislocker-ui-installer.` prefix, directory mode 0755, pkg mode
+     0444, hash equal to the staged pkg. It passes that path as
+     `APP_INSTALLER`, and setup runs
+     `launchctl asuser "$SUDO_UID" sudo -u "#$SUDO_UID"` with
+     `open -a Installer "$APP_INSTALLER"`, so Installer runs as the
+     invoking user and reads a copy nobody can modify. Keep the copy
+     until Installer has consumed it; prune stale
+     `dislocker-ui-installer.*` directories at launch and after a
+     successful install. If the copy cannot be created, print its
+     intended path plus the download URL and ask the user to install it
+     manually; never fall back to the user-writable bundle.
 3. **Advisory detection** — also look in `/opt/homebrew/bin`,
    `/usr/local/bin`, and `/opt/local/bin`, and report "installed but not
    trusted (not root-owned in a trusted path)" distinctly from "not
