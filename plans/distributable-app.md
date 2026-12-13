@@ -1,6 +1,10 @@
 # Distributable app (notarized .dmg + guided setup)
 
 Status: **planned / not started**.
+Revision 11 (2026-12-13): bootstrap binds the selected dmg to the
+verified app: pinned dmg signature + ticket, read-only mount, and the
+pkg SHA-256 must equal the embedded copy before Installer is pointed at
+it.
 Revision 10 (2026-12-13): first-run bootstrap installs from the read-only
 mounted dmg (never the app's embedded pkg), so the package cannot be
 swapped while Installer reads it; dmg/pkg signatures and the byte-identity
@@ -215,17 +219,24 @@ layout (tracked in the checklist).
   bundle-ID + Team-ID requirement before copying. This is the same
   pattern as `checkout_seal.py` for source checkouts.
 - **First run without the helper:** if the helper is absent, the
-  `.command` does not `sudo` and does not open the app's embedded pkg. It
-  verifies the app's pinned signature, prints "install the toolchain,
-  then relaunch", and tells the user to open `Dislocker UI Tools.pkg`
-  from the **mounted** Dislocker UI dmg (re-open the dmg from Downloads
-  if it was ejected). A mounted dmg is read-only, so the pkg that
-  Installer reads cannot be replaced by a same-user writer between
-  verification and install. The dmg and the pkg each carry Developer ID
-  signatures and notarization tickets, and release checks assert the
-  dmg's pkg is byte-identical to the embedded copy. Never open the
-  bundle's embedded pkg on this path; the safe-elevation helper never has
-  to bootstrap itself.
+  `.command` does not `sudo` and does not open the app's embedded pkg.
+  It verifies the app's pinned signature, then asks the user to select
+  the Dislocker UI dmg (re-download if it was deleted) and binds that
+  dmg to the verified app before pointing at it:
+  1. verify the dmg's Developer ID signature against the pinned Team ID
+     (`codesign --verify`, `codesign -dv` TeamIdentifier) and its
+     notarization ticket (`xcrun stapler validate`, `spctl -a -t open
+     --context context:primary-signature`);
+  2. mount it read-only (`hdiutil attach -readonly -nobrowse`; releases
+     are UDZO images);
+  3. require the top-level `Dislocker UI Tools.pkg` SHA-256 to equal the
+     embedded pkg's SHA-256 (the embedded copy is sealed by the verified
+     app);
+  4. open that pkg from the read-only mount, then detach after Installer
+     exits (leave it mounted if Installer still holds it).
+  Any failed check aborts with the download URL; it never directs the
+  user to an unbound package. The helper-present path is unchanged, and
+  the helper never has to bootstrap itself.
 - **Sanitized root environment**, mirroring `run.sh` / `elevate.py`:
   the already-root helper execs
   `/usr/bin/env -i PATH=/usr/bin:/bin:/usr/sbin:/sbin HOME=…
@@ -371,8 +382,9 @@ runner (`macos-15`, Apple Silicon; pin the label, don't use
    `VERSION` (not `0.0.0`), and `otool -L` shows no system Tk/Python.
    Sign every Mach-O inside-out, then the bundle.
 6. Assert the top-level pkg is byte-identical to the embedded copy, then
-   `hdiutil` dmg (app + pkg + licenses + uninstaller), sign it; notarize,
-   `stapler staple`, `stapler validate`, then `spctl -a -vv`.
+   build the read-only compressed image (`hdiutil create -format UDZO`),
+   sign it; notarize, `stapler staple`, `stapler validate`, then
+   `spctl -a -t open --context context:primary-signature -vv`.
 7. Upload to a GitHub Release with the `CHANGELOG.md` section, source
    tarballs, and SHA-256 sums.
 
