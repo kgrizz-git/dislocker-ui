@@ -13,10 +13,13 @@ Open work only for **dislocker-ui**.
 
 ## Next Up
 
-- **Distributable app** ([plan](plans/distributable-app.md)): start with
-  the FUSE-T spike (host install, separate prefix) and `setup_check.py` +
-  setup panel; then the signed toolchain `.pkg` (self-built LGPL libfuse),
-  Mach-O launcher + bundled Python, and the notarized release workflow.
+- **Distributable app** ([plan](plans/distributable-app.md)): open items
+  are the FUSE-T spike, `setup_check.py` + setup panel, the CI toolchain
+  build (self-built LGPL libfuse), the versioned generation layout and
+  `install-root-deps.sh` migration, the root-owned launcher + private
+  staging copy (security review), the signed/notarized `.pkg`, the
+  Mach-O launcher + bundled Python, `VERSION` metadata, the notarized
+  release workflow, and a clean-Mac (VM) download-to-mount smoke test.
   Keep releases free — FUSE licenses restrict commercial use.
 
 ## Active
