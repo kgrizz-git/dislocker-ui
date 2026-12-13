@@ -1,6 +1,11 @@
 # Distributable app (notarized .dmg + guided setup)
 
 Status: **planned / not started**.
+Revision 6 (2026-12-12): Kilo review. Staging must use a validated
+root-owned parent and symlink-refusing copy; helper pins the bundle
+identifier and rejects symlinked paths; setup opens Installer in the
+user's session, not as root; same-version reinstall and the two pkg
+copies are defined.
 Revision 5 (2026-12-12): single `current` symlink for atomic tool
 switches; setup reports tool provenance and verifies the generation
 manifest; first-run bootstrap opens the embedded pkg before the helper
@@ -49,11 +54,13 @@ Terminal-attached elevation path that shipped in 0.7.0.
   GUI. Setup must therefore produce a root-owned toolchain, not a
   `brew install`.
 - Do not vendor dislocker **sources** into this repo (AGENTS.md). Building
-  and shipping dislocker / ntfs-3g **binaries** (GPL) with a source offer
-  is allowed and is a separate release artifact. The pkg installs
-  unmodified upstream binaries; the app never links or vendors them, so
-  AGENTS.md's "ntfs-3g stays a separate dependency" and "no bundling
-  inside this repo" still hold.
+  and shipping dislocker / ntfs-3g **binaries** (GPL) is a deliberate
+  distribution-level exception to AGENTS.md's "inside this repo" non-goal:
+  the pkg bundles unmodified upstream binaries into a separate release
+  artifact, governed by the GPL source-offer obligations. Nothing is
+  added to this repo's source tree or linked into the app, so the
+  repo-level non-goal still holds; record the exception (and any
+  AGENTS.md wording change) as part of implementation.
 - Runtime stays stdlib-only Python.
 
 ## Licensing findings (2026-10-29, not legal advice)
@@ -89,9 +96,11 @@ Consequences:
 Release artifact: one notarized `.dmg` containing
 
 1. **`Dislocker UI.app`** — thin launcher + bundled Python (option A1).
-   Its `Contents/Resources/` also carries the stapled toolchain pkg (see
-   below), so guided setup still has an installer after the app is dragged
-   to Applications and the image is ejected.
+   Its `Contents/Resources/` carries the canonical stapled toolchain pkg,
+   so guided setup still has an installer after the app is dragged to
+   Applications and the image is ejected. The dmg also has a
+   byte-identical top-level copy for direct installation; release checks
+   compare both hashes.
 2. **`Dislocker UI Tools.pkg`** — signed (Developer ID Installer),
    notarized, and stapled; installs prebuilt, root-owned
    `dislocker-fuse`, `ntfs-3g`, and the self-built LGPL libfuse. The
@@ -99,12 +108,12 @@ Release artifact: one notarized `.dmg` containing
    root-owned symlinks into a versioned generation under
    `/opt/local/lib/dislocker-ui/<version>/`; every path stays inside the
    root GUI's trusted roots (`discover_privileged_deps`, which checks
-   `/usr/local/sbin` first). Built in CI
-   from pinned commits with SHA-256-verified sources, reusing the
-   installer's `-DFUSE_DARWIN_ENABLE_EXTENSIONS=0` and fuse3 settings.
-   Unlike the source-checkout installer, which links Homebrew `mbedtls@3`
-   and vendors the dylib, build mbedtls@3 statically from the official
-   source tarball.
+   `/usr/local/sbin` first). Built in CI from pinned commits with
+   SHA-256-verified sources, reusing the installer's prefix choice,
+   `-DFUSE_DARWIN_ENABLE_EXTENSIONS=0`, fuse3 requirement, and
+   dyld-closure verification. Unlike the source-checkout installer, which
+   links Homebrew `mbedtls@3` and vendors the dylib, build mbedtls@3
+   statically from the official source tarball.
 3. `LICENSES/` + `SOURCE.txt`: license texts and attribution for every
    shipped component, and source-offer URLs for every GPL/LGPL binary
    (tagged source tarballs attached to the release). **mbedtls@3** is
@@ -119,7 +128,9 @@ Release artifact: one notarized `.dmg` containing
    alone.
 
 `install-root-deps.sh` stays for source-checkout users; the pkg is the
-download path. Both must produce the same generation layout.
+download path. The pkg uses the generation layout; `install-root-deps.sh`
+must be migrated to it before the two are treated as producing the same
+layout (tracked in the checklist).
 
 ### Toolchain layout and install safety
 
@@ -132,6 +143,11 @@ download path. Both must produce the same generation layout.
   `../lib/dislocker-ui/current/bin/dislocker-fuse`. The postinstall
   verifies the new generation, then renames a freshly created link over
   `current`; one atomic switch moves every tool and dylib together.
+- **Same-version reinstall.** Build each generation in a temporary
+  sibling directory and rename it into `<version>` under the install
+  lock. A complete generation with the same version and a matching
+  manifest is reused; a different or incomplete one is replaced only
+  after verification. Never write into the live generation.
 - **Collision policy.** The preinstall script refuses, naming the path,
   when a payload target exists and is not owned by this package's
   receipt; it never overwrites MacPorts or Homebrew files. The
@@ -155,22 +171,32 @@ download path. Both must produce the same generation layout.
 
 - **Pinned signature check, before and after sudo.** In the unprivileged
   `.command` and again as root: `codesign --verify --strict` against a
-  designated requirement pinning our **Team ID** (`-R '=anchor apple
-  generic and certificate leaf[subject.OU] = "<TEAMID>"'`), plus
-  `spctl -a -t exec`. A bare `codesign --verify` accepts any signer.
-  Avoid `--deep`; sign inside-out.
+  designated requirement pinning our **Team ID and bundle identifier**
+  (`-R '=identifier "<BUNDLEID>" and anchor apple generic and certificate
+  leaf[subject.OU] = "<TEAMID>"'`), plus `spctl -a -t exec`. A bare
+  `codesign --verify`, or a Team-ID-only pin, would accept any bundle from
+  that team. Avoid `--deep`; sign inside-out.
 - **Ownership and root staging:** a Finder-dragged app is owned by the
   user, so a "refuse if user-writable" gate would always fail. Decision:
-  verify the pinned signature, then (as root) copy the bundle to a
-  root-owned staging directory (`mktemp -d`, mode 0700), re-verify the
-  pinned signature and a SHA-256 tree manifest on the copy, and execute
-  and import only from that copy. A swap during the copy fails the second
-  verification, so a user-writable bundle never runs as root.
+  verify the pinned signature, then copy the bundle into a private
+  staging directory whose parent is validated root-owned and free of
+  group/world write permission (`/private/var/root`, the same rule as
+  `checkout_seal._ROOT_SEAL_PARENTS`); never honor the caller's `TMPDIR`
+  or any user-writable parent. Reject symlinks anywhere in the bundle or
+  its ancestors, copy without dereferencing links, re-verify the
+  signature and a SHA-256 tree manifest on the copy, and exec only from
+  that copy, keeping its device/inode identity until `exec`. If no
+  validated parent exists, abort with an error; do not fall back to a
+  temp directory.
 - **Root-owned launcher helper:** the toolchain pkg installs
   `/opt/local/sbin/dislocker-ui-launch` (root-owned, signed). The bundled
   `.command` runs `sudo /opt/local/sbin/dislocker-ui-launch <app>`, so
-  root executes only root-owned code before the staged copy exists. This
-  is the same pattern as `checkout_seal.py` for source checkouts.
+  root executes only root-owned code before the staged copy exists. The
+  helper canonicalizes `<app>` (`realpath`), rejects a symlinked bundle
+  root or symlinked ancestor, requires a directory with exactly the
+  expected bundle identifier and executable, and enforces the
+  bundle-ID + Team-ID requirement before copying. This is the same
+  pattern as `checkout_seal.py` for source checkouts.
 - **First run without the helper:** if the helper is absent, the
   `.command` does not `sudo`. It runs `open` on the embedded pkg
   (Installer.app asks for admin), prints "install the toolchain, then
@@ -223,9 +249,13 @@ New non-GUI module `setup_check.py` returns ordered steps with status;
      allow mounting, and offer the pkg without claiming our generation is
      active;
    - if missing, or the selected generation fails its manifest check,
-     offer "Install toolchain", which opens the pkg embedded at
-     `Contents/Resources/Dislocker UI Tools.pkg`; if the embedded copy is
-     absent, fall back to a file picker (and link the download page).
+     offer "Install toolchain". The root GUI must not call `open` itself.
+     It runs `launchctl asuser "$SUDO_UID" sudo -u "#$SUDO_UID"` with
+     `open -a Installer "<app>/Contents/Resources/Dislocker UI Tools.pkg"`
+     so Installer runs in the user's GUI session. If that fails, or the
+     embedded copy is absent, tell the user to quit and relaunch from
+     Finder (the unprivileged `.command` opens it) and link the download
+     page.
 3. **Advisory detection** — also look in `/opt/homebrew/bin`,
    `/usr/local/bin`, and `/opt/local/bin`, and report "installed but not
    trusted (not root-owned in a trusted path)" distinctly from "not
@@ -306,8 +336,9 @@ runner (`macos-15`, Apple Silicon; pin the label, don't use
    window server session), `"$BUNDLED_PYTHON" -I -c "import
    dislocker_ui"`, a check that `dislocker_ui.__version__` matches
    `VERSION` (not `0.0.0`), and `otool -L` shows no system Tk/Python.
-   Sign the Mach-O and the bundle.
-6. `hdiutil` dmg (app + pkg + licenses + uninstaller), sign it; notarize,
+   Sign every Mach-O inside-out, then the bundle.
+6. Assert the top-level pkg is byte-identical to the embedded copy, then
+   `hdiutil` dmg (app + pkg + licenses + uninstaller), sign it; notarize,
    `stapler staple`, `stapler validate`, then `spctl -a -vv`.
 7. Upload to a GitHub Release with the `CHANGELOG.md` section, source
    tarballs, and SHA-256 sums.
@@ -328,8 +359,13 @@ update check (manual re-download for now).
 - [ ] CI toolchain build (pinned, hashed) incl. self-built LGPL libfuse
 - [ ] Toolchain layout: versioned generation, one `current` switch,
       manifest, collision policy, manifest-based uninstaller
-- [ ] Root-owned launch helper + root staging copy (TOCTOU seal);
-      first-run pkg bootstrap
+- [ ] Migrate `install-root-deps.sh` to the generation layout, or drop the
+      parity claim
+- [ ] Record the release-artifact bundling exception in AGENTS.md (or
+      confirm current wording covers it)
+- [ ] Root-owned launch helper (bundle-ID pin, symlink refusal) + root
+      staging copy in a private parent (TOCTOU seal); first-run pkg
+      bootstrap
 - [ ] Signed + notarized toolchain `.pkg` and uninstaller
 - [ ] Notarize/staple the pkg itself, then the dmg
 - [ ] `scripts/build-app.sh`: Mach-O launcher, bundled `.command`, PBS
