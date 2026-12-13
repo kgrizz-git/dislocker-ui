@@ -1,6 +1,10 @@
 # Distributable app (notarized .dmg + guided setup)
 
 Status: **planned / not started**.
+Revision 12 (2026-12-13): the embedded hash comes from an immutable
+snapshot taken before the app-signature check, and bootstrap tells the
+user to relaunch after the install; residual same-uid snapshot race is
+recorded.
 Revision 11 (2026-12-13): bootstrap binds the selected dmg to the
 verified app: pinned dmg signature + ticket, read-only mount, and the
 pkg SHA-256 must equal the embedded copy before Installer is pointed at
@@ -220,26 +224,32 @@ layout (tracked in the checklist).
   pattern as `checkout_seal.py` for source checkouts.
 - **First run without the helper:** if the helper is absent, the
   `.command` does not `sudo` and does not open the app's embedded pkg.
-  It verifies the app's pinned signature, then asks the user to select
-  the Dislocker UI dmg (re-download if it was deleted) and binds that
-  dmg to the verified app before pointing at it:
-  1. verify the dmg's Developer ID signature against the pinned Team ID
-     (`codesign --verify`, `codesign -dv` TeamIdentifier) and its
-     notarization ticket (`xcrun stapler validate`, `spctl -a -t open
-     --context context:primary-signature`);
-  2. mount it read-only (`hdiutil attach -readonly -nobrowse`; releases
-     are UDZO images);
-  3. require the top-level `Dislocker UI Tools.pkg` SHA-256 to equal the
-     embedded pkg's SHA-256 (the embedded copy is sealed by the verified
-     app);
-  4. open that pkg from the read-only mount, then detach after Installer
+  It binds the dmg to the app before pointing at it, and aborts with the
+  download URL on any failure:
+  1. take a private, immutable snapshot of the embedded pkg (one read,
+     copied to a mode-0600 file while its SHA-256 is computed); the
+     snapshot cannot change afterward, and it is what the app signature
+     must authenticate;
+  2. verify the app's pinned signature; a bundle tampered with before
+     the snapshot was taken fails this check, and a later swap cannot
+     change the snapshot;
+  3. ask the user to select the Dislocker UI dmg (re-download if it was
+     deleted), verify its Developer ID signature against the pinned Team
+     ID and its notarization ticket (`codesign --verify`,
+     `codesign -dv` TeamIdentifier, `xcrun stapler validate`,
+     `spctl -a -t open --context context:primary-signature`);
+  4. mount it read-only (`hdiutil attach -readonly -nobrowse`; releases
+     are UDZO images) and require the top-level `Dislocker UI Tools.pkg`
+     SHA-256 to equal the snapshot hash;
+  5. open that pkg from the read-only mount, then detach after Installer
      exits (leave it mounted if Installer still holds it).
-  Any failed check aborts with the download URL; it never directs the
-  user to an unbound package. Installer independently verifies the pkg's
-  Developer ID Installer signature and notarization ticket on the bytes it
-  reads, so even a modified image cannot install unsigned code. The
-  helper-present path is unchanged, and the helper never has to bootstrap
-  itself.
+  After Installer finishes, relaunch the app so the now-installed helper
+  starts the GUI and the setup panel re-checks dependencies; the
+  bootstrap prints that instruction before the install. Installer
+  independently verifies the pkg's Developer ID Installer signature and
+  notarization ticket on the bytes it reads, so even a modified image
+  cannot install unsigned code. The helper-present path is unchanged,
+  and the helper never has to bootstrap itself.
 - **Sanitized root environment**, mirroring `run.sh` / `elevate.py`:
   the already-root helper execs
   `/usr/bin/env -i PATH=/usr/bin:/bin:/usr/sbin:/sbin HOME=…
@@ -437,6 +447,12 @@ update check (manual re-download for now).
   uninstaller skips them, but a MacPorts upgrade can still replace our
   symlinks; setup detects a missing/mismatched generation and offers the
   pkg again.
+- Bootstrap snapshot: the embedded-pkg snapshot is taken before the
+  app-signature check, so a swap cannot change the hash afterward; a
+  same-uid attacker that replaces the pkg only for the snapshot read and
+  restores the seal before verification is a residual (there is no root
+  at that point). Installer's own signature and ticket check still
+  refuses unsigned payloads.
 - macFUSE approval remains a hard UX step if FUSE-T fails.
 - License drift: re-check macFUSE / FUSE-T terms each release; do not
   charge without written permission.
