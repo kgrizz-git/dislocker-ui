@@ -1,6 +1,9 @@
 # Distributable app (notarized .dmg + guided setup)
 
 Status: **planned / not started**.
+Revision 7 (2026-12-12): unique `<version>.<build>` generations so a
+rename never targets an existing directory; allow in-bundle symlinks
+while rejecting escapes; explain why the nested `sudo -u` needs no TTY.
 Revision 6 (2026-12-12): Kilo review. Staging must use a validated
 root-owned parent and symlink-refusing copy; helper pins the bundle
 identifier and rejects symlinked paths; setup opens Installer in the
@@ -106,9 +109,9 @@ Release artifact: one notarized `.dmg` containing
    `dislocker-fuse`, `ntfs-3g`, and the self-built LGPL libfuse. The
    binaries appear in `/opt/local/sbin` (the default prefix) as
    root-owned symlinks into a versioned generation under
-   `/opt/local/lib/dislocker-ui/<version>/`; every path stays inside the
-   root GUI's trusted roots (`discover_privileged_deps`, which checks
-   `/usr/local/sbin` first). Built in CI from pinned commits with
+   `/opt/local/lib/dislocker-ui/<version>.<build>/`; every path stays
+   inside the root GUI's trusted roots (`discover_privileged_deps`, which
+   checks `/usr/local/sbin` first). Built in CI from pinned commits with
    SHA-256-verified sources, reusing the installer's prefix choice,
    `-DFUSE_DARWIN_ENABLE_EXTENSIONS=0`, fuse3 requirement, and
    dyld-closure verification. Unlike the source-checkout installer, which
@@ -134,20 +137,23 @@ layout (tracked in the checklist).
 
 ### Toolchain layout and install safety
 
-- **Versioned generation with one switch point.** The payload lands in
-  `/opt/local/lib/dislocker-ui/<version>/` with the binaries, dylibs, and
-  a `manifest.sha256` (every file plus its SHA-256) written last.
-  `/opt/local/lib/dislocker-ui/current` is a root-owned symlink to one
-  complete generation, and the permanent `/opt/local/sbin` symlinks
+- **Versioned generation with one switch point.** Each generation lands
+  in a unique directory `/opt/local/lib/dislocker-ui/<version>.<build>/`
+  (`<build>` is a timestamp or content hash) with the binaries, dylibs,
+  and a `manifest.sha256` (every regular file plus its SHA-256) written
+  last. `/opt/local/lib/dislocker-ui/current` is a root-owned symlink to
+  one complete generation, and the permanent `/opt/local/sbin` symlinks
   (`dislocker-fuse`, `ntfs-3g`) point through it, for example
   `../lib/dislocker-ui/current/bin/dislocker-fuse`. The postinstall
-  verifies the new generation, then renames a freshly created link over
-  `current`; one atomic switch moves every tool and dylib together.
-- **Same-version reinstall.** Build each generation in a temporary
-  sibling directory and rename it into `<version>` under the install
-  lock. A complete generation with the same version and a matching
-  manifest is reused; a different or incomplete one is replaced only
-  after verification. Never write into the live generation.
+  builds the new generation as a temporary sibling, verifies it, renames
+  it to its unique final name, then renames a fresh link over `current`;
+  one atomic switch moves every tool and dylib together, and no rename
+  ever targets an existing generation.
+- **Same-version reinstall.** A complete existing generation with the
+  same version and a matching manifest is reused. Otherwise a new unique
+  `<version>.<build>` generation is built and switched to under the
+  install lock; the old generation is removed only after the switch.
+  Never write into, or rename over, a live generation.
 - **Collision policy.** The preinstall script refuses, naming the path,
   when a payload target exists and is not owned by this package's
   receipt; it never overwrites MacPorts or Homebrew files. The
@@ -182,12 +188,14 @@ layout (tracked in the checklist).
   staging directory whose parent is validated root-owned and free of
   group/world write permission (`/private/var/root`, the same rule as
   `checkout_seal._ROOT_SEAL_PARENTS`); never honor the caller's `TMPDIR`
-  or any user-writable parent. Reject symlinks anywhere in the bundle or
-  its ancestors, copy without dereferencing links, re-verify the
-  signature and a SHA-256 tree manifest on the copy, and exec only from
-  that copy, keeping its device/inode identity until `exec`. If no
-  validated parent exists, abort with an error; do not fall back to a
-  temp directory.
+  or any user-writable parent. Reject a symlinked bundle root or any
+  symlinked ancestor of the app path. Inside the bundle, copy symlinks as
+  symlinks without dereferencing (PBS and frameworks need them) and
+  reject any absolute or `..`-escaping target, so nothing outside the
+  bundle is pulled in; hash regular files in the manifest, re-verify the
+  signature and that manifest on the copy, then exec only from the copy,
+  keeping its device/inode identity until `exec`. If no validated parent
+  exists, abort with an error; do not fall back to a temp directory.
 - **Root-owned launcher helper:** the toolchain pkg installs
   `/opt/local/sbin/dislocker-ui-launch` (root-owned, signed). The bundled
   `.command` runs `sudo /opt/local/sbin/dislocker-ui-launch <app>`, so
@@ -251,11 +259,12 @@ New non-GUI module `setup_check.py` returns ordered steps with status;
    - if missing, or the selected generation fails its manifest check,
      offer "Install toolchain". The root GUI must not call `open` itself.
      It runs `launchctl asuser "$SUDO_UID" sudo -u "#$SUDO_UID"` with
-     `open -a Installer "<app>/Contents/Resources/Dislocker UI Tools.pkg"`
-     so Installer runs in the user's GUI session. If that fails, or the
-     embedded copy is absent, tell the user to quit and relaunch from
-     Finder (the unprivileged `.command` opens it) and link the download
-     page.
+     `open -a Installer "<app>/Contents/Resources/Dislocker UI Tools.pkg"`.
+     `launchctl asuser` enters the user's GUI session as root, and the
+     nested `sudo -u` (from root) needs no password or TTY, so Installer
+     actually runs as the invoking user. If that fails, or the embedded
+     copy is absent, tell the user to quit and relaunch from Finder (the
+     unprivileged `.command` opens it) and link the download page.
 3. **Advisory detection** — also look in `/opt/homebrew/bin`,
    `/usr/local/bin`, and `/opt/local/bin`, and report "installed but not
    trusted (not root-owned in a trusted path)" distinctly from "not
