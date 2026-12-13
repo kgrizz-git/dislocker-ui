@@ -1,6 +1,10 @@
 # Distributable app (notarized .dmg + guided setup)
 
 Status: **planned / not started**.
+Revision 10 (2026-12-13): first-run bootstrap installs from the read-only
+mounted dmg (never the app's embedded pkg), so the package cannot be
+swapped while Installer reads it; dmg/pkg signatures and the byte-identity
+check are the trust gate.
 Revision 9 (2026-12-13): Installer opens a root-owned, user-readable copy
 of the verified pkg (never the user-writable bundle); the copy is kept
 until Installer consumes it and pruned later.
@@ -17,8 +21,8 @@ user's session, not as root; same-version reinstall and the two pkg
 copies are defined.
 Revision 5 (2026-12-12): single `current` symlink for atomic tool
 switches; setup reports tool provenance and verifies the generation
-manifest; first-run bootstrap opens the embedded pkg before the helper
-exists; elevation is a single `sudo`.
+manifest; first-run bootstrap handled a missing helper; elevation is a
+single `sudo`.
 Revision 4 (2026-12-12): triaged the CodeRabbit, Greptile, and Sourcery
 reviews. Added root staging for the TOCTOU class, pkg notarization and
 stapling, a versioned toolchain generation with collision checks, shared
@@ -105,11 +109,10 @@ Consequences:
 Release artifact: one notarized `.dmg` containing
 
 1. **`Dislocker UI.app`** — thin launcher + bundled Python (option A1).
-   Its `Contents/Resources/` carries the canonical stapled toolchain pkg,
-   so guided setup still has an installer after the app is dragged to
-   Applications and the image is ejected. The dmg also has a
-   byte-identical top-level copy for direct installation; release checks
-   compare both hashes.
+   Its `Contents/Resources/` carries the canonical stapled toolchain pkg
+   for the helper-present setup path. The dmg also has a byte-identical
+   top-level copy used by first-run bootstrap from the read-only mounted
+   image; release checks compare both hashes.
 2. **`Dislocker UI Tools.pkg`** — signed (Developer ID Installer),
    notarized, and stapled; installs prebuilt, root-owned
    `dislocker-fuse`, `ntfs-3g`, and the self-built LGPL libfuse. The
@@ -212,10 +215,17 @@ layout (tracked in the checklist).
   bundle-ID + Team-ID requirement before copying. This is the same
   pattern as `checkout_seal.py` for source checkouts.
 - **First run without the helper:** if the helper is absent, the
-  `.command` does not `sudo`. It runs `open` on the embedded pkg
-  (Installer.app asks for admin), prints "install the toolchain, then
-  relaunch", and exits. The safe-elevation helper therefore never has to
-  bootstrap itself.
+  `.command` does not `sudo` and does not open the app's embedded pkg. It
+  verifies the app's pinned signature, prints "install the toolchain,
+  then relaunch", and tells the user to open `Dislocker UI Tools.pkg`
+  from the **mounted** Dislocker UI dmg (re-open the dmg from Downloads
+  if it was ejected). A mounted dmg is read-only, so the pkg that
+  Installer reads cannot be replaced by a same-user writer between
+  verification and install. The dmg and the pkg each carry Developer ID
+  signatures and notarization tickets, and release checks assert the
+  dmg's pkg is byte-identical to the embedded copy. Never open the
+  bundle's embedded pkg on this path; the safe-elevation helper never has
+  to bootstrap itself.
 - **Sanitized root environment**, mirroring `run.sh` / `elevate.py`:
   the already-root helper execs
   `/usr/bin/env -i PATH=/usr/bin:/bin:/usr/sbin:/sbin HOME=…
