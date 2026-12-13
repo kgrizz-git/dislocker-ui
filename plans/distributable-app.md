@@ -235,8 +235,11 @@ layout (tracked in the checklist).
   4. open that pkg from the read-only mount, then detach after Installer
      exits (leave it mounted if Installer still holds it).
   Any failed check aborts with the download URL; it never directs the
-  user to an unbound package. The helper-present path is unchanged, and
-  the helper never has to bootstrap itself.
+  user to an unbound package. Installer independently verifies the pkg's
+  Developer ID Installer signature and notarization ticket on the bytes it
+  reads, so even a modified image cannot install unsigned code. The
+  helper-present path is unchanged, and the helper never has to bootstrap
+  itself.
 - **Sanitized root environment**, mirroring `run.sh` / `elevate.py`:
   the already-root helper execs
   `/usr/bin/env -i PATH=/usr/bin:/bin:/usr/sbin:/sbin HOME=…
