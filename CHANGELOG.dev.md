@@ -10,6 +10,11 @@ Version numbers match `VERSION` / SemVer with the public changelog.
 
 ### Changed
 
+- `plans/distributable-app.md` is un-gated. The 0.7.0 launcher smoke test
+  was run on 2026-12-12 with two steps unconfirmed (prompt exit on
+  Terminal close; stale-session self-heal with no unrelated eject), so
+  those moved to `TO_DO.md` **Active** as non-blocking manual checks and
+  the packaging plan is now Next Up.
 - `plans/README.md` states that a finished plan is archived through a
   pull request. Prefer the implementing pull request. A follow-up pull
   request is used when that pull request has already merged, when a
