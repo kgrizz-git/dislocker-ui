@@ -1,6 +1,9 @@
 # Distributable app (notarized .dmg + guided setup)
 
 Status: **planned / not started**.
+Revision 13 (2026-12-13): follow-up review nits: name the staging path,
+make detach attempt-and-report, soften the Revision 10 wording, and
+check the Installer launch needs no TTY prompt.
 Revision 12 (2026-12-13): the embedded hash is computed once into memory
 before the app-signature check, and bootstrap tells the user to relaunch
 after the install; the same-uid read-and-restore race is recorded as
@@ -10,9 +13,9 @@ verified app: pinned dmg signature + ticket, read-only mount, and the
 pkg SHA-256 must equal the embedded copy before Installer is pointed at
 it.
 Revision 10 (2026-12-13): first-run bootstrap installs from the read-only
-mounted dmg (never the app's embedded pkg), so the package cannot be
-swapped while Installer reads it; dmg/pkg signatures and the byte-identity
-check are the trust gate.
+mounted dmg (never the app's embedded pkg), so the mounted image is
+read-only and the pkg cannot be modified through the mount; dmg/pkg
+signatures and the byte-identity check are the trust gate.
 Revision 9 (2026-12-13): Installer opens a root-owned, user-readable copy
 of the verified pkg (never the user-writable bundle); the copy is kept
 until Installer consumes it and pruned later.
@@ -154,18 +157,20 @@ layout (tracked in the checklist).
 
 ### Toolchain layout and install safety
 
-- **Versioned generation with one switch point.** Each generation lands
-  in a unique directory `/opt/local/lib/dislocker-ui/<version>.<build>/`
-  (`<build>` is a timestamp or content hash) with the binaries, dylibs,
-  and a `manifest.sha256` (every regular file plus its SHA-256) written
-  last. `/opt/local/lib/dislocker-ui/current` is a root-owned symlink to
-  one complete generation, and the permanent `/opt/local/sbin` symlinks
-  (`dislocker-fuse`, `ntfs-3g`) point through it, for example
-  `../lib/dislocker-ui/current/bin/dislocker-fuse`. The postinstall
-  builds the new generation as a temporary sibling, verifies it, renames
-  it to its unique final name, then renames a fresh link over `current`;
-  one atomic switch moves every tool and dylib together, and no rename
-  ever targets an existing generation.
+- **Versioned generation with one switch point.** The `pkgbuild` payload
+  installs into a staging directory
+  `/opt/local/lib/dislocker-ui/.staging-<build>/` (`<build>` is a
+  timestamp or content hash) with the binaries, dylibs, and a
+  `manifest.sha256` (every regular file plus its SHA-256) written last.
+  The postinstall verifies that staging directory, renames it to its
+  unique final name `/opt/local/lib/dislocker-ui/<version>.<build>/`,
+  then renames a fresh symlink over
+  `/opt/local/lib/dislocker-ui/current` (root-owned, pointing at one
+  complete generation); the permanent `/opt/local/sbin` symlinks
+  (`dislocker-fuse`, `ntfs-3g`) point through `current`, for example
+  `../lib/dislocker-ui/current/bin/dislocker-fuse`. One atomic switch
+  moves every tool and dylib together, and no rename ever targets an
+  existing generation.
 - **Same-version reinstall.** A complete existing generation with the
   same version and a matching manifest is reused. Otherwise a new unique
   `<version>.<build>` generation is built and switched to under the
@@ -240,8 +245,9 @@ layout (tracked in the checklist).
   4. mount it read-only (`hdiutil attach -readonly -nobrowse`; releases
      are UDZO images) and require the top-level `Dislocker UI Tools.pkg`
      SHA-256 to equal that digest;
-  5. open that pkg from the read-only mount, then detach after Installer
-     exits (leave it mounted if Installer still holds it).
+  5. hand the pkg to Installer, then attempt to detach the image; if the
+     detach fails because Installer still holds it, leave it mounted and
+     say so.
   After Installer finishes, relaunch the app so the now-installed helper
   starts the GUI and the setup panel re-checks dependencies; the
   bootstrap prints that instruction before the install. Installer
@@ -435,7 +441,9 @@ update check (manual re-download for now).
 - [ ] Local signing + notarization dry run
 - [ ] `release.yml` workflow + secrets
 - [ ] README "Download" section; CHANGELOG + VERSION bump (0.8.0)
-- [ ] Manual smoke test on a clean macOS (VM) from download to mount
+- [ ] Manual smoke test on a clean macOS (VM) from download to mount;
+      confirm the `launchctl asuser` Installer launch needs no TTY or
+      password prompt (drop the inner `sudo -u` if it does)
 
 ## Risks
 
