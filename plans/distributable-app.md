@@ -1,6 +1,9 @@
 # Distributable app (notarized .dmg + guided setup)
 
 Status: **planned / not started**.
+Revision 14 (2026-12-15): PR #29 review fixes: wait for Installer exit
+before detaching, keep the install lock across the pkg payload and clean
+stale staging, and never drop the user switch on the Installer launch.
 Revision 13 (2026-12-13): follow-up review nits: name the staging path,
 make detach attempt-and-report, soften the Revision 10 wording, and
 check the Installer launch needs no TTY prompt.
@@ -162,12 +165,15 @@ layout (tracked in the checklist).
   `/opt/local/lib/dislocker-ui/.staging-<build>/` (`<build>` is a
   timestamp or content hash) with the binaries, dylibs, and a
   `manifest.sha256` (every regular file plus its SHA-256) written last.
-  The postinstall verifies that staging directory, renames it to its
-  unique final name `/opt/local/lib/dislocker-ui/<version>.<build>/`,
-  then renames a fresh symlink over
-  `/opt/local/lib/dislocker-ui/current` (root-owned, pointing at one
-  complete generation); the permanent `/opt/local/sbin` symlinks
-  (`dislocker-fuse`, `ntfs-3g`) point through `current`, for example
+  The preinstall script takes the install lock before the payload runs
+  and removes a leftover `.staging-*` directory from an interrupted
+  install of this package; the postinstall verifies the staging
+  directory, renames it to its unique final name
+  `/opt/local/lib/dislocker-ui/<version>.<build>/`, then renames a fresh
+  symlink over `/opt/local/lib/dislocker-ui/current` (root-owned,
+  pointing at one complete generation) and releases the lock. The
+  permanent `/opt/local/sbin` symlinks (`dislocker-fuse`, `ntfs-3g`)
+  point through `current`, for example
   `../lib/dislocker-ui/current/bin/dislocker-fuse`. One atomic switch
   moves every tool and dylib together, and no rename ever targets an
   existing generation.
@@ -176,12 +182,15 @@ layout (tracked in the checklist).
   `<version>.<build>` generation is built and switched to under the
   install lock; the old generation is removed only after the switch.
   Never write into, or rename over, a live generation.
-- **Collision policy.** The preinstall script refuses, naming the path,
-  when a payload target exists and is not owned by this package's
-  receipt; it never overwrites MacPorts or Homebrew files. The
+- **Collision policy and lock.** The preinstall script acquires the
+  install lock before the payload runs, reclaiming a stale lock from an
+  interrupted run, and refuses, naming the path, when a permanent target
+  (the `/opt/local/sbin` symlinks or a generation directory) exists and
+  is not owned by this package's receipt; it never overwrites MacPorts or
+  Homebrew files. A live lock makes a concurrent install fail cleanly
+  instead of sharing staging. The postinstall releases the lock. The
   uninstaller removes only manifest-matching files and our generation
-  directory, and leaves everything else. Install and uninstall take a
-  lock.
+  directory, leaves everything else, and takes the same lock.
 - **Why a generation:** shared `/opt/local` is MacPorts' prefix, and the
   source-checkout installer writes to the same paths. Generation +
   manifest keeps the package atomic, uninstallable without collateral
@@ -245,9 +254,10 @@ layout (tracked in the checklist).
   4. mount it read-only (`hdiutil attach -readonly -nobrowse`; releases
      are UDZO images) and require the top-level `Dislocker UI Tools.pkg`
      SHA-256 to equal that digest;
-  5. hand the pkg to Installer, then attempt to detach the image; if the
-     detach fails because Installer still holds it, leave it mounted and
-     say so.
+  5. open the pkg with Installer and keep the image mounted until
+     Installer has exited (`open -W`); then detach. If Installer stays
+     open or the exit cannot be observed, leave the image mounted and
+     print how to eject it rather than detaching under a live Installer.
   After Installer finishes, relaunch the app so the now-installed helper
   starts the GUI and the setup panel re-checks dependencies; the
   bootstrap prints that instruction before the install. Installer
@@ -443,7 +453,9 @@ update check (manual re-download for now).
 - [ ] README "Download" section; CHANGELOG + VERSION bump (0.8.0)
 - [ ] Manual smoke test on a clean macOS (VM) from download to mount;
       confirm the `launchctl asuser` Installer launch needs no TTY or
-      password prompt (drop the inner `sudo -u` if it does)
+      password prompt; if it does, fix the launch while keeping an
+      explicit user switch (never drop `sudo -u` and run Installer as
+      root)
 
 ## Risks
 

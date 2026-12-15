@@ -10,6 +10,10 @@ Version numbers match `VERSION` / SemVer with the public changelog.
 
 ### Changed
 
+- `plans/distributable-app.md` follow-up (PR #29): names the pkgbuild
+  staging path, waits for Installer exit before detaching the dmg,
+  protects the staging payload with the install lock and cleans stale
+  staging, and keeps the explicit user switch for the Installer launch.
 - `plans/distributable-app.md` is un-gated. The 0.7.0 launcher smoke test
   was run on 2026-12-12 with two steps unconfirmed (prompt exit on
   Terminal close; stale-session self-heal with no unrelated eject), so
