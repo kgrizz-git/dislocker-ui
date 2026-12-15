@@ -1,6 +1,8 @@
 # Distributable app (notarized .dmg + guided setup)
 
 Status: **planned / not started**.
+Revision 20 (2026-12-15): fix the sbin through-path to `current/bin`,
+refuse unidentified staging, and check the manifest in both directions.
 Revision 19 (2026-12-15): review alignments: lock release on all
 postinstall paths, gated uninstaller summary, setup check with the
 exclusion set and ownership, and minor wording fixes.
@@ -170,7 +172,9 @@ Release artifact: one notarized `.dmg` containing
    generation identity and manifest; when `current` resolves into a
    generation whose root-owned `identity` file names our package id,
    removes the `/opt/local/sbin` symlinks that point through it and
-   `current` itself; when `current` is absent, removes only the two
+   `current` itself; when `current` has no directory entry (per `lstat`;
+   a dangling symlink counts as present and takes the leave branch
+   below), removes only the two
    sbin symlinks whose textual target (`.`/`..` resolved, links not
    followed) is exactly our through-path, then proceeds to the
    generation sweep; when `current` points to a foreign generation or
@@ -194,13 +198,21 @@ layout (tracked in the checklist).
   `identity` and `manifest.sha256` itself, each with its SHA-256), writes it,
   and then writes the root-owned `identity` file (package id, version,
   build, and the SHA-256 of `manifest.sha256`) last, so nothing depends
-  on archive extraction order.
+  on archive extraction order. A manifest check passes only in both
+  directions: every regular file except `identity` and `manifest.sha256`
+  itself is listed with a matching SHA-256, and every manifest entry
+  names an existing regular file whose SHA-256 matches.
   The preinstall script takes the install lock before the payload runs
-  and, while holding it, removes a leftover `.staging-*` directory
-  carrying our `identity` file from an interrupted install of this
-  package; the postinstall verifies every staged regular file except
-  `identity` and `manifest.sha256` itself against the staged
-  `manifest.sha256` — if that verification fails it removes staging,
+  and, while holding it, handles any leftover `.staging-*` directory
+  from an interrupted install: one carrying our root-owned `identity`
+  file is removed (a removal failure aborts the install); one without
+  it is unidentified — it predates the `identity`-last write or is
+  foreign — so preinstall refuses the install, naming the path and the
+  manual cleanup step (remove that directory after confirming it is not
+  yours), rather than extracting into it or deleting unknown content.
+  The payload therefore always extracts into an absent staging path.
+  The postinstall verifies the staged manifest in both directions
+  as defined above — if that verification fails it removes staging,
   releases the lock, and fails the install, leaving any existing
   generation and `current` (root-owned, pointing at one complete
   generation) untouched — then finalizes: if the identity record below shows
@@ -235,9 +247,10 @@ layout (tracked in the checklist).
   package's id (any version or build recorded there); it is **matching
   this build** when it is ours, its recorded version and build equal the
   staged build's, its `manifest.sha256` is byte-identical to the staged
-  manifest and verifies, and the `identity` file's recorded manifest
-  digest matches the manifest on disk. Preinstall evaluates ownership
-  only (the root-owned `identity` file names our package id) for the
+  manifest and passes the both-directions check, and the `identity`
+  file's recorded manifest digest matches the manifest on disk.
+  Preinstall evaluates ownership only (the root-owned `identity` file
+  names our package id) for the
   collision refusal; the postinstall, after computing the staged
   manifest, decides reuse versus a new generation: a matching record
   reuses the existing final name (re-pointing `current` at it when
@@ -263,10 +276,12 @@ layout (tracked in the checklist).
   resolves: if it resolves into a generation whose root-owned
   `identity` file names our package id, it removes the
   `/opt/local/sbin` symlinks that point through `current` and `current`
-  itself; if `current` is absent, it removes only
+  itself; if `current` has no directory entry (per `lstat`; a dangling
+  symlink counts as present and takes the leave branch below), it
+  removes only
   `/opt/local/sbin/dislocker-fuse` and `/opt/local/sbin/ntfs-3g` whose
   textual target (`.`/`..` resolved, links not followed) is exactly
-  `../lib/dislocker-ui/current/<name>` — provably ours by exact match,
+  `../lib/dislocker-ui/current/bin/<name>` — provably ours by exact match,
   so `..` cannot smuggle an unrelated link in — and already broken, then
   proceeds to the generation sweep below; if `current` points to a
   foreign generation (or
@@ -389,10 +404,12 @@ New non-GUI module `setup_check.py` returns ordered steps with status;
    and report the selected path plus provenance:
    - if it resolves through `/opt/local/lib/dislocker-ui/current`,
      require that generation's root-owned `identity` file to name our
-     package id, verify every regular file in it except `identity` and
-     `manifest.sha256` itself against `manifest.sha256`, check the
-     manifest digest recorded in `identity`, and report "managed by this
-     installer" only when all match;
+     package id, require every `manifest.sha256` entry to name an
+     existing regular file whose SHA-256 matches, reject any other
+     regular file in the generation (other than `identity` and
+     `manifest.sha256` itself) that the manifest does not list, check
+     the manifest digest recorded in `identity`, and report "managed by
+     this installer" only when all match;
    - if it is a root-owned tool outside our generation (for example
      `/usr/local/sbin`), report "trusted, not managed by this installer",
      allow mounting, and offer the pkg without claiming our generation is
