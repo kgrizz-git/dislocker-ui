@@ -1,6 +1,9 @@
 # Distributable app (notarized .dmg + guided setup)
 
 Status: **planned / not started**.
+Revision 15 (2026-12-15): Step 5 review wording nits: build-time content
+hash, under-lock stale-staging cleanup, reuse case in postinstall, and a
+defined stale lock.
 Revision 14 (2026-12-15): PR #29 review fixes: wait for Installer exit
 before detaching, keep the install lock across the pkg payload and clean
 stale staging, and never drop the user switch on the Installer launch.
@@ -163,16 +166,19 @@ layout (tracked in the checklist).
 - **Versioned generation with one switch point.** The `pkgbuild` payload
   installs into a staging directory
   `/opt/local/lib/dislocker-ui/.staging-<build>/` (`<build>` is a
-  timestamp or content hash) with the binaries, dylibs, and a
+  build-time content hash, so `pkgbuild` can target the staging path)
+  with the binaries, dylibs, and a
   `manifest.sha256` (every regular file plus its SHA-256) written last.
   The preinstall script takes the install lock before the payload runs
-  and removes a leftover `.staging-*` directory from an interrupted
-  install of this package; the postinstall verifies the staging
-  directory, renames it to its unique final name
+  and, while holding it, removes a leftover `.staging-*` directory from
+  an interrupted install of this package; the postinstall verifies the
+  staging directory and renames it to its unique final name
   `/opt/local/lib/dislocker-ui/<version>.<build>/`, then renames a fresh
   symlink over `/opt/local/lib/dislocker-ui/current` (root-owned,
-  pointing at one complete generation) and releases the lock. The
-  permanent `/opt/local/sbin` symlinks (`dislocker-fuse`, `ntfs-3g`)
+  pointing at one complete generation) and releases the lock. If a
+  complete matching generation is already present, it reuses that
+  generation instead (see Same-version reinstall) and releases the lock.
+  The permanent `/opt/local/sbin` symlinks (`dislocker-fuse`, `ntfs-3g`)
   point through `current`, for example
   `../lib/dislocker-ui/current/bin/dislocker-fuse`. One atomic switch
   moves every tool and dylib together, and no rename ever targets an
@@ -183,8 +189,8 @@ layout (tracked in the checklist).
   install lock; the old generation is removed only after the switch.
   Never write into, or rename over, a live generation.
 - **Collision policy and lock.** The preinstall script acquires the
-  install lock before the payload runs, reclaiming a stale lock from an
-  interrupted run, and refuses, naming the path, when a permanent target
+  install lock before the payload runs, reclaiming a lock whose holder
+  process is gone, and refuses, naming the path, when a permanent target
   (the `/opt/local/sbin` symlinks or a generation directory) exists and
   is not owned by this package's receipt; it never overwrites MacPorts or
   Homebrew files. A live lock makes a concurrent install fail cleanly
