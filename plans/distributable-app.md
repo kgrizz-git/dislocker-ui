@@ -1,6 +1,12 @@
 # Distributable app (notarized .dmg + guided setup)
 
 Status: **planned / not started**.
+Revision 19 (2026-12-15): review alignments: lock release on all
+postinstall paths, gated uninstaller summary, setup check with the
+exclusion set and ownership, and minor wording fixes.
+Revision 18 (2026-12-15): hold the install lock through post-switch
+cleanup, gate the uninstaller's sbin cleanup on an owned `current`,
+and exclude `manifest.sha256` from its own hash set.
 Revision 17 (2026-12-15): Step 5 fixes: staged-verification failure
 branch, `.r<N>` on any unmatched occupant, dangling `current` as
 superseded, postinstall-computed manifest, and wording alignments.
@@ -161,11 +167,16 @@ Release artifact: one notarized `.dmg` containing
    version used.
 4. Uninstaller script for the pkg payload: pkgutil receipt (package id
    and sbin paths; its bom lists the staging path, not generations) +
-   generation identity and manifest; removes `current` (only when it
-   points into one of our generations), the `/opt/local/sbin`
-   symlinks that point through it, and every generation directory whose
-   `identity` file names our package id, and leaves foreign files in
-   shared paths alone.
+   generation identity and manifest; when `current` resolves into a
+   generation whose root-owned `identity` file names our package id,
+   removes the `/opt/local/sbin` symlinks that point through it and
+   `current` itself; when `current` is absent, removes only the two
+   sbin symlinks whose textual target (`.`/`..` resolved, links not
+   followed) is exactly our through-path, then proceeds to the
+   generation sweep; when `current` points to a foreign generation or
+   dangles, leaves both in place; always removes
+   every generation directory whose root-owned `identity` file names our
+   package id; leaves foreign files in shared paths alone.
 
 `install-root-deps.sh` stays for source-checkout users; the pkg is the
 download path. The pkg uses the generation layout; `install-root-deps.sh`
@@ -180,16 +191,17 @@ layout (tracked in the checklist).
   build-time content hash, so `pkgbuild` can target a stable staging path)
   with the binaries and dylibs; a postinstall script computes
   `manifest.sha256` over the staged files (every regular file except
-  `identity`, plus its SHA-256), writes it, and then writes the
-  root-owned `identity` file (package id, version, build, and the SHA-256
-  of `manifest.sha256`) last, so nothing depends on archive extraction
-  order.
+  `identity` and `manifest.sha256` itself, each with its SHA-256), writes it,
+  and then writes the root-owned `identity` file (package id, version,
+  build, and the SHA-256 of `manifest.sha256`) last, so nothing depends
+  on archive extraction order.
   The preinstall script takes the install lock before the payload runs
   and, while holding it, removes a leftover `.staging-*` directory
   carrying our `identity` file from an interrupted install of this
-  package; the postinstall verifies the staging directory against the
-  staged `manifest.sha256` — if that verification fails it removes
-  staging and fails the install under the lock, leaving any existing
+  package; the postinstall verifies every staged regular file except
+  `identity` and `manifest.sha256` itself against the staged
+  `manifest.sha256` — if that verification fails it removes staging,
+  releases the lock, and fails the install, leaving any existing
   generation and `current` (root-owned, pointing at one complete
   generation) untouched — then finalizes: if the identity record below shows
   a complete matching generation already exists, it reuses that existing
@@ -203,11 +215,17 @@ layout (tracked in the checklist).
   superseded) — then replaces the `current` symlink via `rename(2)` of a
   fresh temp symlink (the atomic form; `ln -sfh` is a non-atomic
   fallback, never plain `mv`, which would move into a
-  symlink-to-directory target) and releases the lock. The staging path
+  symlink-to-directory target). On either finalizing path, while still
+  holding the lock, it removes every superseded generation of ours that
+  `current`
+  no longer points at (never a foreign directory; removal failures warn
+  and leave the unreferenced generation in place), then releases the
+  lock. Holding
+  the lock through cleanup prevents another install from selecting a
+  generation mid-cleanup and guarantees `current` points at an existing
+  generation throughout. The staging path
   never changes for a repair; only the final name gains the repair
-  suffix. After a successful switch the postinstall removes every
-  superseded generation of ours that `current` no longer points at
-  (never a foreign directory). The permanent `/opt/local/sbin` symlinks
+  suffix. The permanent `/opt/local/sbin` symlinks
   (`dislocker-fuse`, `ntfs-3g`) point through `current`, for example
   `../lib/dislocker-ui/current/bin/dislocker-fuse`. One atomic switch
   moves every tool and dylib together, and no rename ever targets an
@@ -231,7 +249,9 @@ layout (tracked in the checklist).
   name. Never write into, or rename over, a live generation.
 - **Collision policy and lock.** The preinstall script acquires the
   install lock before the payload runs, reclaiming a lock whose holder
-  process is gone. It resolves `current` and the `/opt/local/sbin`
+  process is gone (implementation names a keeper process or the
+  Installer PID as the holder, since preinstall exits before the payload
+  runs). It resolves `current` and the `/opt/local/sbin`
   symlinks first, then refuses, naming the path, a target the identity
   record above does not identify as ours; a `current` whose target has
   no directory entry is superseded under the lock (replacing a dangling
@@ -239,11 +259,20 @@ layout (tracked in the checklist).
   the toolchain is missing. It never overwrites MacPorts or Homebrew files. An older or failed generation
   of ours is superseded or repaired, never refused. A live lock makes a
   concurrent install fail cleanly instead of sharing staging. The
-  postinstall releases the lock. The uninstaller takes the same lock,
-  removes the `/opt/local/sbin` symlinks that point through `current`,
-  then removes `current` itself only when it points into one of our
-  generations, and removes every generation directory whose root-owned
-  `identity` file names our package id, leaving anything foreign.
+  uninstaller takes the same lock, first verifies how `current`
+  resolves: if it resolves into a generation whose root-owned
+  `identity` file names our package id, it removes the
+  `/opt/local/sbin` symlinks that point through `current` and `current`
+  itself; if `current` is absent, it removes only
+  `/opt/local/sbin/dislocker-fuse` and `/opt/local/sbin/ntfs-3g` whose
+  textual target (`.`/`..` resolved, links not followed) is exactly
+  `../lib/dislocker-ui/current/<name>` — provably ours by exact match,
+  so `..` cannot smuggle an unrelated link in — and already broken, then
+  proceeds to the generation sweep below; if `current` points to a
+  foreign generation (or
+  dangles), those links are left untouched. It
+  then removes every generation directory whose root-owned `identity`
+  file names our package id, leaving anything foreign.
 - **Why a generation:** shared `/opt/local` is MacPorts' prefix, and the
   source-checkout installer writes to the same paths. Generation +
   manifest keeps the package atomic, uninstallable without collateral
@@ -358,9 +387,12 @@ New non-GUI module `setup_check.py` returns ordered steps with status;
 2. **Toolchain pkg** — call `deps.discover_privileged_deps()` itself (same
    `/usr/local/sbin` then `/opt/local/sbin` order and root-owned policy)
    and report the selected path plus provenance:
-   - if it resolves through `/opt/local/lib/dislocker-ui/current`, verify
-     every file in that generation against `manifest.sha256` and report
-     "managed by this installer" only when all hashes match;
+   - if it resolves through `/opt/local/lib/dislocker-ui/current`,
+     require that generation's root-owned `identity` file to name our
+     package id, verify every regular file in it except `identity` and
+     `manifest.sha256` itself against `manifest.sha256`, check the
+     manifest digest recorded in `identity`, and report "managed by this
+     installer" only when all match;
    - if it is a root-owned tool outside our generation (for example
      `/usr/local/sbin`), report "trusted, not managed by this installer",
      allow mounting, and offer the pkg without claiming our generation is
