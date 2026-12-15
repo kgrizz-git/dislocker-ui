@@ -1,7 +1,14 @@
 # Distributable app (notarized .dmg + guided setup)
 
 Status: **planned / not started**.
-Revision 15 (2026-12-15): Step 5 review wording nits: build-time content
+Revision 17 (2026-12-15): Step 5 fixes: staged-verification failure
+branch, `.r<N>` on any unmatched occupant, dangling `current` as
+superseded, postinstall-computed manifest, and wording alignments.
+Revision 16 (2026-12-15): define the generation identity record and the
+repair naming: the staging path stays build-time-stable while a failed
+manifest gets a unique `.r<N>` final name; reuse keeps the existing final
+name only on an identity-file-plus-staged-manifest match.
+Revision 15 (2026-12-13): Step 5 review wording nits: build-time content
 hash, under-lock stale-staging cleanup, reuse case in postinstall, and a
 defined stale lock.
 Revision 14 (2026-12-15): PR #29 review fixes: wait for Installer exit
@@ -135,7 +142,8 @@ Release artifact: one notarized `.dmg` containing
    `dislocker-fuse`, `ntfs-3g`, and the self-built LGPL libfuse. The
    binaries appear in `/opt/local/sbin` (the default prefix) as
    root-owned symlinks into a versioned generation under
-   `/opt/local/lib/dislocker-ui/<version>.<build>/`; every path stays
+   `/opt/local/lib/dislocker-ui/<version>.<build>/` (or a `.r<N>`
+   repair); every path stays
    inside the root GUI's trusted roots (`discover_privileged_deps`, which
    checks `/usr/local/sbin` first). Built in CI from pinned commits with
    SHA-256-verified sources, reusing the installer's prefix choice,
@@ -151,10 +159,13 @@ Release artifact: one notarized `.dmg` containing
    GPL-2.0-or-later option, matching the GPL toolchain, with its
    copyright notice and a source-offer entry for the exact mbedtls
    version used.
-4. Uninstaller script for the pkg payload: pkgutil receipt + generation
-   manifest; removes only files whose SHA-256 matches and symlinks that
-   point into its generation, and leaves foreign files in shared paths
-   alone.
+4. Uninstaller script for the pkg payload: pkgutil receipt (package id
+   and sbin paths; its bom lists the staging path, not generations) +
+   generation identity and manifest; removes `current` (only when it
+   points into one of our generations), the `/opt/local/sbin`
+   symlinks that point through it, and every generation directory whose
+   `identity` file names our package id, and leaves foreign files in
+   shared paths alone.
 
 `install-root-deps.sh` stays for source-checkout users; the pkg is the
 download path. The pkg uses the generation layout; `install-root-deps.sh`
@@ -166,37 +177,73 @@ layout (tracked in the checklist).
 - **Versioned generation with one switch point.** The `pkgbuild` payload
   installs into a staging directory
   `/opt/local/lib/dislocker-ui/.staging-<build>/` (`<build>` is a
-  build-time content hash, so `pkgbuild` can target the staging path)
-  with the binaries, dylibs, and a
-  `manifest.sha256` (every regular file plus its SHA-256) written last.
+  build-time content hash, so `pkgbuild` can target a stable staging path)
+  with the binaries and dylibs; a postinstall script computes
+  `manifest.sha256` over the staged files (every regular file except
+  `identity`, plus its SHA-256), writes it, and then writes the
+  root-owned `identity` file (package id, version, build, and the SHA-256
+  of `manifest.sha256`) last, so nothing depends on archive extraction
+  order.
   The preinstall script takes the install lock before the payload runs
-  and, while holding it, removes a leftover `.staging-*` directory from
-  an interrupted install of this package; the postinstall verifies the
-  staging directory and renames it to its unique final name
-  `/opt/local/lib/dislocker-ui/<version>.<build>/`, then renames a fresh
-  symlink over `/opt/local/lib/dislocker-ui/current` (root-owned,
-  pointing at one complete generation) and releases the lock. If a
-  complete matching generation is already present, it reuses that
-  generation instead (see Same-version reinstall) and releases the lock.
-  The permanent `/opt/local/sbin` symlinks (`dislocker-fuse`, `ntfs-3g`)
-  point through `current`, for example
+  and, while holding it, removes a leftover `.staging-*` directory
+  carrying our `identity` file from an interrupted install of this
+  package; the postinstall verifies the staging directory against the
+  staged `manifest.sha256` — if that verification fails it removes
+  staging and fails the install under the lock, leaving any existing
+  generation and `current` (root-owned, pointing at one complete
+  generation) untouched — then finalizes: if the identity record below shows
+  a complete matching generation already exists, it reuses that existing
+  final name (re-pointing `current` at it when needed) and discards
+  staging; otherwise it renames staging to a
+  fresh unique final name — normally
+  `/opt/local/lib/dislocker-ui/<version>.<build>/`, or
+  `<version>.<build>.r<N>` (lowest N with no directory entry at all per
+  `lstat`) when that name is taken by any generation of ours that the
+  record did not match (manifest missing or failing, or complete but
+  superseded) — then replaces the `current` symlink via `rename(2)` of a
+  fresh temp symlink (the atomic form; `ln -sfh` is a non-atomic
+  fallback, never plain `mv`, which would move into a
+  symlink-to-directory target) and releases the lock. The staging path
+  never changes for a repair; only the final name gains the repair
+  suffix. After a successful switch the postinstall removes every
+  superseded generation of ours that `current` no longer points at
+  (never a foreign directory). The permanent `/opt/local/sbin` symlinks
+  (`dislocker-fuse`, `ntfs-3g`) point through `current`, for example
   `../lib/dislocker-ui/current/bin/dislocker-fuse`. One atomic switch
   moves every tool and dylib together, and no rename ever targets an
   existing generation.
-- **Same-version reinstall.** A complete existing generation with the
-  same version and a matching manifest is reused. Otherwise a new unique
-  `<version>.<build>` generation is built and switched to under the
-  install lock; the old generation is removed only after the switch.
-  Never write into, or rename over, a live generation.
+- **Same-version reinstall and generation identity.** A generation is
+  **ours** when it carries a root-owned `identity` file naming this
+  package's id (any version or build recorded there); it is **matching
+  this build** when it is ours, its recorded version and build equal the
+  staged build's, its `manifest.sha256` is byte-identical to the staged
+  manifest and verifies, and the `identity` file's recorded manifest
+  digest matches the manifest on disk. Preinstall evaluates ownership
+  only (the root-owned `identity` file names our package id) for the
+  collision refusal; the postinstall, after computing the staged
+  manifest, decides reuse versus a new generation: a matching record
+  reuses the existing final name (re-pointing `current` at it when
+  needed); an ours-but-incomplete generation (identity match, manifest
+  missing or failing) takes the repair path with a unique final name;
+  an ours generation that is complete but not matching this build
+  (older version, or a superseded repair) is superseded and left in
+  place for post-switch cleanup; anything else is foreign and refused by
+  name. Never write into, or rename over, a live generation.
 - **Collision policy and lock.** The preinstall script acquires the
   install lock before the payload runs, reclaiming a lock whose holder
-  process is gone, and refuses, naming the path, when a permanent target
-  (the `/opt/local/sbin` symlinks or a generation directory) exists and
-  is not owned by this package's receipt; it never overwrites MacPorts or
-  Homebrew files. A live lock makes a concurrent install fail cleanly
-  instead of sharing staging. The postinstall releases the lock. The
-  uninstaller removes only manifest-matching files and our generation
-  directory, leaves everything else, and takes the same lock.
+  process is gone. It resolves `current` and the `/opt/local/sbin`
+  symlinks first, then refuses, naming the path, a target the identity
+  record above does not identify as ours; a `current` whose target has
+  no directory entry is superseded under the lock (replacing a dangling
+  symlink cannot lose data), since setup offers an install exactly when
+  the toolchain is missing. It never overwrites MacPorts or Homebrew files. An older or failed generation
+  of ours is superseded or repaired, never refused. A live lock makes a
+  concurrent install fail cleanly instead of sharing staging. The
+  postinstall releases the lock. The uninstaller takes the same lock,
+  removes the `/opt/local/sbin` symlinks that point through `current`,
+  then removes `current` itself only when it points into one of our
+  generations, and removes every generation directory whose root-owned
+  `identity` file names our package id, leaving anything foreign.
 - **Why a generation:** shared `/opt/local` is MacPorts' prefix, and the
   source-checkout installer writes to the same paths. Generation +
   manifest keeps the package atomic, uninstallable without collateral
@@ -437,7 +484,8 @@ update check (manual re-download for now).
 - [x] Architecture: arm64-only (decided)
 - [ ] CI toolchain build (pinned, hashed) incl. self-built LGPL libfuse
 - [ ] Toolchain layout: versioned generation, one `current` switch,
-      manifest, collision policy, manifest-based uninstaller
+      identity record, `.r<N>` repair, manifest, collision policy,
+      manifest-based uninstaller
 - [ ] Migrate `install-root-deps.sh` to the generation layout, or drop the
       parity claim
 - [ ] Record the release-artifact bundling exception in AGENTS.md (or
