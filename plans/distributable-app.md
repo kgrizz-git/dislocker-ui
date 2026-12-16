@@ -175,8 +175,10 @@ Release artifact: one notarized `.dmg` containing
    `current` itself; when `current` has no directory entry (per `lstat`;
    a dangling symlink counts as present and takes the leave branch
    below), removes only the two
-   sbin symlinks whose textual target (`.`/`..` resolved, links not
-   followed) is exactly our through-path, then proceeds to the
+   sbin symlinks whose raw `readlink` target is exactly our through-path
+   (no normalization: the raw string must equal that literal target, so
+   a target with extra `.` or `..` components cannot match), then
+   proceeds to the
    generation sweep; when `current` points to a foreign generation or
    dangles, leaves both in place; always removes
    every generation directory whose root-owned `identity` file names our
@@ -208,8 +210,9 @@ layout (tracked in the checklist).
   file is removed (a removal failure aborts the install); one without
   it is unidentified — it predates the `identity`-last write or is
   foreign — so preinstall refuses the install, naming the path and the
-  manual cleanup step (remove that directory after confirming it is not
-  yours), rather than extracting into it or deleting unknown content.
+  manual cleanup step (remove that directory only after confirming it
+  is safe to do so, and never delete content identified as foreign),
+  rather than extracting into it or deleting unknown content.
   The payload therefore always extracts into an absent staging path.
   The postinstall verifies the staged manifest in both directions
   as defined above — if that verification fails it removes staging,
@@ -280,9 +283,10 @@ layout (tracked in the checklist).
   symlink counts as present and takes the leave branch below), it
   removes only
   `/opt/local/sbin/dislocker-fuse` and `/opt/local/sbin/ntfs-3g` whose
-  textual target (`.`/`..` resolved, links not followed) is exactly
-  `../lib/dislocker-ui/current/bin/<name>` — provably ours by exact match,
-  so `..` cannot smuggle an unrelated link in — and already broken, then
+  raw `readlink` target is exactly
+  `../lib/dislocker-ui/current/bin/<name>` — compared unnormalized, so
+  extra `.` or `..` components cannot match and no unrelated link
+  can smuggle in — and already broken, then
   proceeds to the generation sweep below; if `current` points to a
   foreign generation (or
   dangles), those links are left untouched. It
