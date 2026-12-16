@@ -1,6 +1,30 @@
 # Distributable app (notarized .dmg + guided setup)
 
 Status: **planned / not started**.
+Revision 20 (2026-12-15): fix the sbin through-path to `current/bin`,
+refuse unidentified staging, and check the manifest in both directions.
+Revision 19 (2026-12-15): review alignments: lock release on all
+postinstall paths, gated uninstaller summary, setup check with the
+exclusion set and ownership, and minor wording fixes.
+Revision 18 (2026-12-15): hold the install lock through post-switch
+cleanup, gate the uninstaller's sbin cleanup on an owned `current`,
+and exclude `manifest.sha256` from its own hash set.
+Revision 17 (2026-12-15): Step 5 fixes: staged-verification failure
+branch, `.r<N>` on any unmatched occupant, dangling `current` as
+superseded, postinstall-computed manifest, and wording alignments.
+Revision 16 (2026-12-15): define the generation identity record and the
+repair naming: the staging path stays build-time-stable while a failed
+manifest gets a unique `.r<N>` final name; reuse keeps the existing final
+name only on an identity-file-plus-staged-manifest match.
+Revision 15 (2026-12-13): Step 5 review wording nits: build-time content
+hash, under-lock stale-staging cleanup, reuse case in postinstall, and a
+defined stale lock.
+Revision 14 (2026-12-15): PR #29 review fixes: wait for Installer exit
+before detaching, keep the install lock across the pkg payload and clean
+stale staging, and never drop the user switch on the Installer launch.
+Revision 13 (2026-12-13): follow-up review nits: name the staging path,
+make detach attempt-and-report, soften the Revision 10 wording, and
+check the Installer launch needs no TTY prompt.
 Revision 12 (2026-12-13): the embedded hash is computed once into memory
 before the app-signature check, and bootstrap tells the user to relaunch
 after the install; the same-uid read-and-restore race is recorded as
@@ -10,9 +34,9 @@ verified app: pinned dmg signature + ticket, read-only mount, and the
 pkg SHA-256 must equal the embedded copy before Installer is pointed at
 it.
 Revision 10 (2026-12-13): first-run bootstrap installs from the read-only
-mounted dmg (never the app's embedded pkg), so the package cannot be
-swapped while Installer reads it; dmg/pkg signatures and the byte-identity
-check are the trust gate.
+mounted dmg (never the app's embedded pkg), so the mounted image is
+read-only and the pkg cannot be modified through the mount; dmg/pkg
+signatures and the byte-identity check are the trust gate.
 Revision 9 (2026-12-13): Installer opens a root-owned, user-readable copy
 of the verified pkg (never the user-writable bundle); the copy is kept
 until Installer consumes it and pruned later.
@@ -126,7 +150,8 @@ Release artifact: one notarized `.dmg` containing
    `dislocker-fuse`, `ntfs-3g`, and the self-built LGPL libfuse. The
    binaries appear in `/opt/local/sbin` (the default prefix) as
    root-owned symlinks into a versioned generation under
-   `/opt/local/lib/dislocker-ui/<version>.<build>/`; every path stays
+   `/opt/local/lib/dislocker-ui/<version>.<build>/` (or a `.r<N>`
+   repair); every path stays
    inside the root GUI's trusted roots (`discover_privileged_deps`, which
    checks `/usr/local/sbin` first). Built in CI from pinned commits with
    SHA-256-verified sources, reusing the installer's prefix choice,
@@ -142,10 +167,22 @@ Release artifact: one notarized `.dmg` containing
    GPL-2.0-or-later option, matching the GPL toolchain, with its
    copyright notice and a source-offer entry for the exact mbedtls
    version used.
-4. Uninstaller script for the pkg payload: pkgutil receipt + generation
-   manifest; removes only files whose SHA-256 matches and symlinks that
-   point into its generation, and leaves foreign files in shared paths
-   alone.
+4. Uninstaller script for the pkg payload: pkgutil receipt (package id
+   and sbin paths; its bom lists the staging path, not generations) +
+   generation identity and manifest; when `current` resolves into a
+   generation whose root-owned `identity` file names our package id,
+   removes the `/opt/local/sbin` symlinks that point through it and
+   `current` itself; when `current` has no directory entry (per `lstat`;
+   a dangling symlink counts as present and takes the leave branch
+   below), removes only the two
+   sbin symlinks whose raw `readlink` target is exactly our through-path
+   (no normalization: the raw string must equal that literal target, so
+   a target with extra `.` or `..` components cannot match), then
+   proceeds to the
+   generation sweep; when `current` points to a foreign generation or
+   dangles, leaves both in place; always removes
+   every generation directory whose root-owned `identity` file names our
+   package id; leaves foreign files in shared paths alone.
 
 `install-root-deps.sh` stays for source-checkout users; the pkg is the
 download path. The pkg uses the generation layout; `install-root-deps.sh`
@@ -154,29 +191,107 @@ layout (tracked in the checklist).
 
 ### Toolchain layout and install safety
 
-- **Versioned generation with one switch point.** Each generation lands
-  in a unique directory `/opt/local/lib/dislocker-ui/<version>.<build>/`
-  (`<build>` is a timestamp or content hash) with the binaries, dylibs,
-  and a `manifest.sha256` (every regular file plus its SHA-256) written
-  last. `/opt/local/lib/dislocker-ui/current` is a root-owned symlink to
-  one complete generation, and the permanent `/opt/local/sbin` symlinks
-  (`dislocker-fuse`, `ntfs-3g`) point through it, for example
-  `../lib/dislocker-ui/current/bin/dislocker-fuse`. The postinstall
-  builds the new generation as a temporary sibling, verifies it, renames
-  it to its unique final name, then renames a fresh link over `current`;
-  one atomic switch moves every tool and dylib together, and no rename
-  ever targets an existing generation.
-- **Same-version reinstall.** A complete existing generation with the
-  same version and a matching manifest is reused. Otherwise a new unique
-  `<version>.<build>` generation is built and switched to under the
-  install lock; the old generation is removed only after the switch.
-  Never write into, or rename over, a live generation.
-- **Collision policy.** The preinstall script refuses, naming the path,
-  when a payload target exists and is not owned by this package's
-  receipt; it never overwrites MacPorts or Homebrew files. The
-  uninstaller removes only manifest-matching files and our generation
-  directory, and leaves everything else. Install and uninstall take a
-  lock.
+- **Versioned generation with one switch point.** The `pkgbuild` payload
+  installs into a staging directory
+  `/opt/local/lib/dislocker-ui/.staging-<build>/` (`<build>` is a
+  build-time content hash, so `pkgbuild` can target a stable staging path)
+  with the binaries and dylibs; a postinstall script computes
+  `manifest.sha256` over the staged files (every regular file except
+  `identity` and `manifest.sha256` itself, each with its SHA-256), writes it,
+  and then writes the root-owned `identity` file (package id, version,
+  build, and the SHA-256 of `manifest.sha256`) last, so nothing depends
+  on archive extraction order. A manifest check passes only in both
+  directions: every regular file except `identity` and `manifest.sha256`
+  itself is listed with a matching SHA-256, and every manifest entry
+  names an existing regular file whose SHA-256 matches.
+  The preinstall script takes the install lock before the payload runs
+  and, while holding it, handles any leftover `.staging-*` directory
+  from an interrupted install: one carrying our root-owned `identity`
+  file is removed (a removal failure aborts the install); one without
+  it is unidentified — it predates the `identity`-last write or is
+  foreign — so preinstall refuses the install, naming the path and the
+  manual cleanup step (remove that directory only after confirming it
+  is safe to do so, and never delete content identified as foreign),
+  rather than extracting into it or deleting unknown content.
+  The payload therefore always extracts into an absent staging path.
+  The postinstall verifies the staged manifest in both directions
+  as defined above — if that verification fails it removes staging,
+  releases the lock, and fails the install, leaving any existing
+  generation and `current` (root-owned, pointing at one complete
+  generation) untouched — then finalizes: if the identity record below shows
+  a complete matching generation already exists, it reuses that existing
+  final name (re-pointing `current` at it when needed) and discards
+  staging; otherwise it renames staging to a
+  fresh unique final name — normally
+  `/opt/local/lib/dislocker-ui/<version>.<build>/`, or
+  `<version>.<build>.r<N>` (lowest N with no directory entry at all per
+  `lstat`) when that name is taken by any generation of ours that the
+  record did not match (manifest missing or failing, or complete but
+  superseded) — then replaces the `current` symlink via `rename(2)` of a
+  fresh temp symlink (the atomic form; `ln -sfh` is a non-atomic
+  fallback, never plain `mv`, which would move into a
+  symlink-to-directory target). On either finalizing path, while still
+  holding the lock, it removes every superseded generation of ours that
+  `current`
+  no longer points at (never a foreign directory; removal failures warn
+  and leave the unreferenced generation in place), then releases the
+  lock. Holding
+  the lock through cleanup prevents another install from selecting a
+  generation mid-cleanup and guarantees `current` points at an existing
+  generation throughout. The staging path
+  never changes for a repair; only the final name gains the repair
+  suffix. The permanent `/opt/local/sbin` symlinks
+  (`dislocker-fuse`, `ntfs-3g`) point through `current`, for example
+  `../lib/dislocker-ui/current/bin/dislocker-fuse`. One atomic switch
+  moves every tool and dylib together, and no rename ever targets an
+  existing generation.
+- **Same-version reinstall and generation identity.** A generation is
+  **ours** when it carries a root-owned `identity` file naming this
+  package's id (any version or build recorded there); it is **matching
+  this build** when it is ours, its recorded version and build equal the
+  staged build's, its `manifest.sha256` is byte-identical to the staged
+  manifest and passes the both-directions check, and the `identity`
+  file's recorded manifest digest matches the manifest on disk.
+  Preinstall evaluates ownership only (the root-owned `identity` file
+  names our package id) for the
+  collision refusal; the postinstall, after computing the staged
+  manifest, decides reuse versus a new generation: a matching record
+  reuses the existing final name (re-pointing `current` at it when
+  needed); an ours-but-incomplete generation (identity match, manifest
+  missing or failing) takes the repair path with a unique final name;
+  an ours generation that is complete but not matching this build
+  (older version, or a superseded repair) is superseded and left in
+  place for post-switch cleanup; anything else is foreign and refused by
+  name. Never write into, or rename over, a live generation.
+- **Collision policy and lock.** The preinstall script acquires the
+  install lock before the payload runs, reclaiming a lock whose holder
+  process is gone (implementation names a keeper process or the
+  Installer PID as the holder, since preinstall exits before the payload
+  runs). It resolves `current` and the `/opt/local/sbin`
+  symlinks first, then refuses, naming the path, a target the identity
+  record above does not identify as ours; a `current` whose target has
+  no directory entry is superseded under the lock (replacing a dangling
+  symlink cannot lose data), since setup offers an install exactly when
+  the toolchain is missing. It never overwrites MacPorts or Homebrew files. An older or failed generation
+  of ours is superseded or repaired, never refused. A live lock makes a
+  concurrent install fail cleanly instead of sharing staging. The
+  uninstaller takes the same lock, first verifies how `current`
+  resolves: if it resolves into a generation whose root-owned
+  `identity` file names our package id, it removes the
+  `/opt/local/sbin` symlinks that point through `current` and `current`
+  itself; if `current` has no directory entry (per `lstat`; a dangling
+  symlink counts as present and takes the leave branch below), it
+  removes only
+  `/opt/local/sbin/dislocker-fuse` and `/opt/local/sbin/ntfs-3g` whose
+  raw `readlink` target is exactly
+  `../lib/dislocker-ui/current/bin/<name>` — compared unnormalized, so
+  extra `.` or `..` components cannot match and no unrelated link
+  can smuggle in — and already broken, then
+  proceeds to the generation sweep below; if `current` points to a
+  foreign generation (or
+  dangles), those links are left untouched. It
+  then removes every generation directory whose root-owned `identity`
+  file names our package id, leaving anything foreign.
 - **Why a generation:** shared `/opt/local` is MacPorts' prefix, and the
   source-checkout installer writes to the same paths. Generation +
   manifest keeps the package atomic, uninstallable without collateral
@@ -240,8 +355,10 @@ layout (tracked in the checklist).
   4. mount it read-only (`hdiutil attach -readonly -nobrowse`; releases
      are UDZO images) and require the top-level `Dislocker UI Tools.pkg`
      SHA-256 to equal that digest;
-  5. open that pkg from the read-only mount, then detach after Installer
-     exits (leave it mounted if Installer still holds it).
+  5. open the pkg with Installer and keep the image mounted until
+     Installer has exited (`open -W`); then detach. If Installer stays
+     open or the exit cannot be observed, leave the image mounted and
+     print how to eject it rather than detaching under a live Installer.
   After Installer finishes, relaunch the app so the now-installed helper
   starts the GUI and the setup panel re-checks dependencies; the
   bootstrap prints that instruction before the install. Installer
@@ -289,9 +406,14 @@ New non-GUI module `setup_check.py` returns ordered steps with status;
 2. **Toolchain pkg** — call `deps.discover_privileged_deps()` itself (same
    `/usr/local/sbin` then `/opt/local/sbin` order and root-owned policy)
    and report the selected path plus provenance:
-   - if it resolves through `/opt/local/lib/dislocker-ui/current`, verify
-     every file in that generation against `manifest.sha256` and report
-     "managed by this installer" only when all hashes match;
+   - if it resolves through `/opt/local/lib/dislocker-ui/current`,
+     require that generation's root-owned `identity` file to name our
+     package id, require every `manifest.sha256` entry to name an
+     existing regular file whose SHA-256 matches, reject any other
+     regular file in the generation (other than `identity` and
+     `manifest.sha256` itself) that the manifest does not list, check
+     the manifest digest recorded in `identity`, and report "managed by
+     this installer" only when all match;
    - if it is a root-owned tool outside our generation (for example
      `/usr/local/sbin`), report "trusted, not managed by this installer",
      allow mounting, and offer the pkg without claiming our generation is
@@ -415,7 +537,8 @@ update check (manual re-download for now).
 - [x] Architecture: arm64-only (decided)
 - [ ] CI toolchain build (pinned, hashed) incl. self-built LGPL libfuse
 - [ ] Toolchain layout: versioned generation, one `current` switch,
-      manifest, collision policy, manifest-based uninstaller
+      identity record, `.r<N>` repair, manifest, collision policy,
+      manifest-based uninstaller
 - [ ] Migrate `install-root-deps.sh` to the generation layout, or drop the
       parity claim
 - [ ] Record the release-artifact bundling exception in AGENTS.md (or
@@ -435,7 +558,11 @@ update check (manual re-download for now).
 - [ ] Local signing + notarization dry run
 - [ ] `release.yml` workflow + secrets
 - [ ] README "Download" section; CHANGELOG + VERSION bump (0.8.0)
-- [ ] Manual smoke test on a clean macOS (VM) from download to mount
+- [ ] Manual smoke test on a clean macOS (VM) from download to mount;
+      confirm the `launchctl asuser` Installer launch needs no TTY or
+      password prompt; if it does, fix the launch while keeping an
+      explicit user switch (never drop `sudo -u` and run Installer as
+      root)
 
 ## Risks
 
