@@ -10,6 +10,10 @@ Version numbers match `VERSION` / SemVer with the public changelog.
 
 ### Changed
 
+- `dislocker-ui.command`: rewrite the Finder-icon xattr check so ShellCheck
+  0.12 (SC2337) passes without disabling the rule; behavior unchanged.
+- Contributor docs: local hooks and `[dev]` installs need Python 3.11+ (for
+  shellcheck-py 0.12); app runtime `requires-python` remains 3.10+ for now.
 - `plans/distributable-app.md` follow-up (PR #29): names the pkgbuild
   staging path, waits for Installer exit before detaching the dmg,
   protects the staging payload with the install lock and cleans stale
