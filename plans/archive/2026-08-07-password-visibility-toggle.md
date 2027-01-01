@@ -122,6 +122,7 @@ def _toggle_password_visibility(self) -> None:
             self.master.after_cancel(self._pwd_hide_timer)
             self._pwd_hide_timer = None
 
+
 def _auto_hide_password(self) -> None:
     """Automatically hide password after 30-second timeout."""
     self._pwd_hide_timer = None
@@ -202,6 +203,7 @@ def test_password_toggle_defaults_hidden(tk_root: tk.Tk) -> None:
     assert not app.pwd_visible
     assert app.pwd_toggle_btn.cget("text") == "Show"
 
+
 def test_password_toggle_shows_and_hides(tk_root: tk.Tk) -> None:
     """Toggle button shows password, changes text, and hides again."""
     app = _build_app(tk_root)
@@ -222,6 +224,7 @@ def test_password_toggle_shows_and_hides(tk_root: tk.Tk) -> None:
     assert not app.pwd_visible
     assert app.pwd_toggle_btn.cget("text") == "Show"
 
+
 def test_password_toggle_schedules_auto_hide_timer(tk_root: tk.Tk) -> None:
     """Showing password schedules a 30-second auto-hide timer."""
     app = _build_app(tk_root)
@@ -231,6 +234,7 @@ def test_password_toggle_schedules_auto_hide_timer(tk_root: tk.Tk) -> None:
     # Timer should be scheduled
     assert app._pwd_hide_timer is not None
     assert app.pwd_visible
+
 
 def test_password_toggle_manual_hide_cancels_timer(tk_root: tk.Tk) -> None:
     """Manually hiding password cancels the auto-hide timer."""
@@ -246,6 +250,7 @@ def test_password_toggle_manual_hide_cancels_timer(tk_root: tk.Tk) -> None:
     assert app._pwd_hide_timer is None
     assert not app.pwd_visible
 
+
 def test_password_toggle_auto_hide_callback(tk_root: tk.Tk) -> None:
     """Auto-hide callback toggles password back to hidden."""
     app = _build_app(tk_root)
@@ -257,6 +262,7 @@ def test_password_toggle_auto_hide_callback(tk_root: tk.Tk) -> None:
     assert not app.pwd_visible
     assert app.secret_entry.cget("show") == "*"
     assert app._pwd_hide_timer is None
+
 
 def test_password_toggle_hidden_in_bek_mode(tk_root: tk.Tk) -> None:
     """Toggle button hidden when BEK file mode is active."""
@@ -275,6 +281,7 @@ def test_password_toggle_hidden_in_bek_mode(tk_root: tk.Tk) -> None:
     assert app.pwd_toggle_btn.winfo_manager() == ""
     assert app.secret_entry.cget("show") == ""  # BEK path shown in clear
 
+
 def test_password_toggle_hidden_in_recovery_password_mode(tk_root: tk.Tk) -> None:
     """Toggle button hidden for recovery password mode."""
     app = _build_app(tk_root)
@@ -286,6 +293,7 @@ def test_password_toggle_hidden_in_recovery_password_mode(tk_root: tk.Tk) -> Non
     # Toggle button should be forgotten
     assert app.pwd_toggle_btn.winfo_manager() == ""
     assert app.secret_entry.cget("show") == "*"  # recovery pwd still masked
+
 
 def test_password_toggle_resets_on_method_change_while_visible(tk_root: tk.Tk) -> None:
     """Changing method while password is visible hides it and cancels timer."""
@@ -392,7 +400,7 @@ If the window is destroyed while the 30s timer is pending, `after()` fires on a 
 If future refactoring adds a teardown hook, cancel the timer:
 ```python
 # In run_app() or wm_delete_window protocol handler:
-if hasattr(app, '_pwd_hide_timer') and app._pwd_hide_timer is not None:
+if hasattr(app, "_pwd_hide_timer") and app._pwd_hide_timer is not None:
     root.after_cancel(app._pwd_hide_timer)
     app._pwd_hide_timer = None
 ```
