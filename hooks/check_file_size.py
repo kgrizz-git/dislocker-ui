@@ -15,7 +15,7 @@ Outputs:
   Exit 1 when any hard line-count or size violation is found.
 
 Requirements:
-  Python 3.10+, git on PATH. Stdlib only.
+  Python 3.11+, git on PATH. Stdlib only.
 
 Thresholds (env overrides):
   POLICY_SOFT_LINE_CAP   default 600

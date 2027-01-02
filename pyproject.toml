@@ -12,7 +12,7 @@ name = "dislocker-ui"
 dynamic = ["version"]
 description = "macOS GUI frontend for an installed dislocker (BitLocker) toolchain"
 readme = "README.md"
-requires-python = ">=3.10"
+requires-python = ">=3.11"
 license = "GPL-3.0-or-later"
 license-files = ["LICENSE"]
 dependencies = []
@@ -38,7 +38,7 @@ version = { file = "VERSION" }
 
 [tool.ruff]
 line-length = 100
-target-version = "py310"
+target-version = "py311"
 src = ["src", "tests", "hooks"]
 
 [tool.ruff.lint]
@@ -55,6 +55,10 @@ select = [
 ignore = [
     "E501", # line length handled by formatter / docs
 ]
+
+[tool.ruff.lint.per-file-ignores]
+# Version gate must run before runner (StrEnum) and sibling imports.
+"src/dislocker_ui/privileged.py" = ["E402"]
 
 [tool.ruff.lint.mccabe]
 max-complexity = 12

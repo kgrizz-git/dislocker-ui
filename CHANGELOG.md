@@ -7,6 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 Developer / harness-only notes live in [`CHANGELOG.dev.md`](CHANGELOG.dev.md).
 
+## [Unreleased]
+
+### Changed
+
+- Minimum supported Python is now 3.11 (3.10 reached end of life in October
+  2026). Use a current macOS Python or Homebrew `python@3.11` or newer.
+
 ## [0.7.2] - 2026-12-10
 
 ### Fixed

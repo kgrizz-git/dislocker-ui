@@ -12,6 +12,11 @@ that check because the imports above ``main()`` run first.
 
 from __future__ import annotations
 
+from dislocker_ui.python_requires import require_python
+
+# Gate before runner (StrEnum) and other package imports.
+require_python()
+
 import argparse
 import contextlib
 import hashlib

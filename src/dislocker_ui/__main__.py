@@ -31,6 +31,9 @@ def _ensure_src_on_path() -> None:
 def main() -> None:
     """Start the application."""
     _ensure_src_on_path()
+    from dislocker_ui.python_requires import require_python
+
+    require_python()
     from dislocker_ui.gui import run_app
 
     run_app()

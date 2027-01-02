@@ -35,7 +35,7 @@ import threading
 import time
 from collections.abc import Callable
 from dataclasses import dataclass, replace
-from enum import Enum
+from enum import StrEnum
 from pathlib import Path
 from typing import cast
 
@@ -84,7 +84,7 @@ from dislocker_ui.unmount_steps import _run as _run
 LogFn = Callable[[str], None]
 
 
-class UnlockMethod(str, Enum):
+class UnlockMethod(StrEnum):
     """How BitLocker keys are unlocked."""
 
     USER_PASSWORD = "user_password"

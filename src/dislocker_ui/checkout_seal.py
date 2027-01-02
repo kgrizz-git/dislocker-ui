@@ -29,7 +29,7 @@ Outputs:
   otherwise returns the privileged ``main()`` status.
 
 Requirements:
-  Python 3.10+. Standard library only. No imports from ``dislocker_ui`` — this
+  Python 3.11+. Standard library only. No imports from ``dislocker_ui`` — this
   module is what runs before that package is trusted. ``os.O_NOFOLLOW`` is
   required (Darwin and Linux).
 """

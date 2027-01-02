@@ -65,7 +65,7 @@ reports the result.
 
 ## Conventions
 
-- Python 3.10+, stdlib only for runtime unless the user explicitly adds a dependency.
+- Python 3.11+, stdlib only for runtime unless the user explicitly adds a dependency.
   Optional `[dev]` tools (`ruff`, `pre-commit`) may be installed via `pyproject.toml`.
 - Keep UI thin; put subprocess and path logic in non-GUI modules.
 - Default mounts to **read-only**; only offer RW when `ntfs-3g` is detected.
