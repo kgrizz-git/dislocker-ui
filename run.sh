@@ -137,4 +137,5 @@ export PYTHONPATH="${ROOT}/src${PYTHONPATH:+:$PYTHONPATH}"
 # (e.g. sitecustomize.py) stay covered by the $ROOT writability gate above.
 # Keep SUDO_UID/SUDO_GID so mounts own files as the user.
 cd "$ROOT" || { echo "dislocker-ui: cannot enter $ROOT" >&2; exit 1; }
+python3 -c 'from dislocker_ui.python_requires import require_python; require_python()'
 exec python3 -m dislocker_ui "$@"
