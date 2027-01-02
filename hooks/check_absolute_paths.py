@@ -16,7 +16,7 @@ Outputs:
   never expanded secrets) when violations are found.
 
 Requirements:
-  Python 3.10+, git available on PATH. Stdlib only.
+  Python 3.11+, git available on PATH. Stdlib only.
 
 Allowlist:
   - This script (documents the patterns it searches for).

@@ -21,7 +21,7 @@ Outputs:
   Mounted volume under /Volumes (and a session file used for Unmount).
 
 Requirements:
-  Python 3.10+, tkinter, dislocker-fuse, FUSE backend; optional ntfs-3g for RW.
+  Python 3.11+, tkinter, dislocker-fuse, FUSE backend; optional ntfs-3g for RW.
 """
 
 from pathlib import Path

@@ -18,10 +18,9 @@ Security reports: see [`SECURITY.md`](SECURITY.md) (private advisory preferred).
 
 ## Local development
 
-Requirements: macOS, Python 3.11+ for local hooks and `[dev]` tooling (the
-shellcheck-py pre-commit hook needs it), an installed `dislocker` stack if you want
-to exercise mounts (the unit tests do not need a BitLocker volume). The app's
-runtime still targets Python 3.10+ (`requires-python` in `pyproject.toml`).
+Requirements: macOS, Python 3.11+ (`requires-python` in `pyproject.toml`), an
+installed `dislocker` stack if you want to exercise mounts (the unit tests do not
+need a BitLocker volume).
 
 Lint, test, and hook commands are under [Developer checks](#developer-checks).
 
@@ -55,8 +54,8 @@ hooks/              # local policy scripts (absolute-path / line-count)
 
 ## Developer checks
 
-Runtime needs no pip packages. Optional lint/hooks need Python 3.11+ (`[dev]` pins in
-`pyproject.toml` for reproducible installs and Dependabot version updates):
+Runtime needs no pip packages. Optional lint/hooks use `[dev]` pins in
+`pyproject.toml` for reproducible installs and Dependabot version updates:
 
 ```bash
 pip install -e ".[dev]"   # ruff, pre-commit, pytest, pip-audit

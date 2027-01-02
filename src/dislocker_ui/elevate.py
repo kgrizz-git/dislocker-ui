@@ -476,8 +476,8 @@ def build_privileged_shell_command(
     """
     Assemble ``cd / && python -I -S -c <seal> …`` (no ``python -m``).
 
-    ``-P`` is omitted: Python 3.10 rejects it, and ``cd /`` plus the seal's
-    path filter already keep the working directory off ``sys.path``.
+    ``-P`` is omitted; ``cd /`` plus the seal's path filter already keep the
+    working directory off ``sys.path``.
     Each argv token is shlex-quoted; the result is NOT yet AppleScript-escaped.
     The checkout digest and the seal source are part of the command the
     administrator approves. The root process runs that seal before it imports

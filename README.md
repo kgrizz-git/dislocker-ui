@@ -5,7 +5,7 @@
 [![CI](https://github.com/kgrizz-git/dislocker-ui/actions/workflows/ci.yml/badge.svg)](https://github.com/kgrizz-git/dislocker-ui/actions/workflows/ci.yml)
 [![Quality Gate](https://sonarcloud.io/api/project_badges/measure?project=kgrizz-git_dislocker-ui&metric=alert_status)](https://sonarcloud.io/summary/new_code?id=kgrizz-git_dislocker-ui)
 [![License: GPL-3.0-or-later](https://img.shields.io/badge/license-GPL--3.0--or--later-blue.svg)](LICENSE)
-![Python 3.10+](https://img.shields.io/badge/python-3.10%2B-blue.svg)
+![Python 3.11+](https://img.shields.io/badge/python-3.11%2B-blue.svg)
 ![macOS](https://img.shields.io/badge/platform-macOS-lightgrey.svg)
 
 A small macOS GUI for mounting BitLocker drives with
@@ -56,7 +56,7 @@ only. Regular image files are out of scope.
 | Dependency | Required? | Role |
 |------------|-----------|------|
 | macOS | Yes | Target platform (12.3+ for the double-click `.command`) |
-| Python 3.10+ with tkinter | Yes | GUI |
+| Python 3.11+ with tkinter | Yes | GUI |
 | [dislocker](https://github.com/Aorimn/dislocker) | Yes | BitLocker unlock (`dislocker-fuse`) |
 | [macFUSE](https://osxfuse.github.io/) ≥4.10 | Yes | Required for dislocker + ntfs-3g options used here (`allow_other` / `local` / uid). Must provide a `fuse3` pkg-config entry. |
 | **`ntfs-3g`** | **Yes** (for NTFS) | RO and RW NTFS mounts (kernel `mount_ntfs` is missing on recent macOS). FAT/ExFAT BitLocker To Go uses system `mount_msdos` / `mount_exfat`. |
